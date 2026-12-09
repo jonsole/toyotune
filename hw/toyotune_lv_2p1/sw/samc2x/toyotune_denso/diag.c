@@ -93,7 +93,10 @@ void Diag_TimerTick(Diag_t *Diag)
 	   Seen on the bench after ~3400 good reads: mode stuck at DAh, ReadState
 	   stuck at AVAILABLE, the diag_can entry pool full, and every later read
 	   answered with an error.  Cheap to re-send - the task clears the state
-	   as soon as it runs. */
+	   as soon as it runs.
+
+	   The missed wakeup itself was a lost-wakeup race in OS_SignalWait, since
+	   fixed in os.c; this is kept as a backstop that costs nothing. */
 	if (Diag->ReadState == DIAG_READ_AVAILABLE)
 		OS_SignalSend(DIAG_TASK_ID, DIAG_SIGNAL_READ);
 
