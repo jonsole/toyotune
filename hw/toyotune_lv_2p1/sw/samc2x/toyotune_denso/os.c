@@ -22,6 +22,9 @@ OS_TaskId_t OS_MessageInterfaceTable[8];
 
 uint8_t OS_InterruptDisableCount;
 
+/* PendSV_Handler in os_pendsv.s hard-codes this offset */
+_Static_assert(offsetof(OS_Task_t, StackPtr) == 8, "os_pendsv.s expects StackPtr at offset 8");
+
 /*
    Locking rules - read before changing anything below.
 
