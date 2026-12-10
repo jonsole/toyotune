@@ -33,9 +33,20 @@ typedef struct Diag
 	uint16_t AdcData[16];
 
 
-	bool WriteAddressReady;
-	bool WriteDataReady;
-	//bool WriteDataUpdate;
+	/* One write transaction at a time - see the block comment above
+	   Diag_WriteStart() in diag.c for how these fit together.  Every one of
+	   them is shared between the task and at least one interrupt handler,
+	   and is only changed with interrupts disabled (or from the SERCOM0
+	   handler, which nothing preempts). */
+	volatile bool WriteBusy;			// a transaction owns the write state
+	volatile bool WriteAddressReady;	// address phase still to be done
+	volatile bool WriteAddressSent;		// ... and we have asked the ECU to start it
+	volatile bool WriteDataReady;		// WriteData holds a chunk to send
+	volatile bool WriteFinished;		// outcome decided, in WriteResult
+	volatile bool WriteReported;		// completion handler has been called
+	volatile bool WriteDrain;			// waiting to see the ECU back at idle
+	volatile uint8_t WriteResult;		// Diag_WriteResult_t
+	volatile uint16_t WriteTimerMs;		// ms since the transaction started
 
 	uint8_t	WriteSize;
 	uint8_t	WriteWidth;			// 1 = byte writes, 2 = word writes.  Fixed for the
@@ -74,15 +85,35 @@ static __inline bool DIAG_IsCommand(const uint16_t RxData)
 	return !(RxData & 0x100);
 }
 
-/* Notified when a scheduled read completes.  A Period of 0 marks a one-shot
-   entry, which is not re-queued - the handler owns it once called. */
-typedef void (*Diag_ReadComplete_t)(Diag_ReadEntry_t *Entry, uint16_t Value);
+/* Notified, from the diag task, when a scheduled read completes.
+
+   Final says the entry was one-shot (or was cancelled mid-transfer) and has
+   NOT been re-queued: the handler owns it from here and may free it.  When
+   Final is false the entry is already back on the read list, where the CAN
+   interrupt can cancel and free it at any moment - so the handler must not
+   read through Entry, only compare the pointer.  That is why Address is
+   passed separately. */
+typedef void (*Diag_ReadComplete_t)(Diag_ReadEntry_t *Entry, uint16_t Address,
+                                    uint16_t Value, bool Final);
 extern void Diag_SetReadCompleteHandler(Diag_ReadComplete_t Handler);
 
-/* Notified when a write completes, Ok false if the ECU echoed back
-   something other than what was sent. */
-typedef void (*Diag_WriteComplete_t)(bool Ok);
+typedef enum
+{
+	DIAG_WRITE_NONE,
+	DIAG_WRITE_OK,				/* the ECU read back what was sent */
+	DIAG_WRITE_VERIFY_FAILED,	/* it read back something else */
+	DIAG_WRITE_TIMEOUT			/* it never got that far */
+} Diag_WriteResult_t;
+
+/* Notified, from the diag task, once per write started with Diag_WriteStart. */
+typedef void (*Diag_WriteComplete_t)(Diag_WriteResult_t Result);
 extern void Diag_SetWriteCompleteHandler(Diag_WriteComplete_t Handler);
+
+/* Start a write of Size bytes in units of Width (1 or 2) bytes.  Returns false,
+   changing nothing, if a write is already in progress or the arguments are
+   unusable.  Safe to call from an interrupt handler. */
+extern bool Diag_WriteStart(Diag_t *Diag, uint16_t Address, const uint8_t *Data,
+                            uint8_t Size, uint8_t Width);
 
 /* Used by the CAN command layer to queue reads of its own. */
 /* Milliseconds since boot. 32-bit: it used to be returned as uint16_t,

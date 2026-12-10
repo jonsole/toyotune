@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "can.h"
+#include "os.h"
 
 #define CAN_FILTER_ID         TOYOTUNE_CAN_ID_DIAG_CMD
 
@@ -215,15 +216,16 @@ void CAN_Poll(void)
 
 static bool CAN_TxWaitForSlot(void)
 {
-	uint32_t Spins = CAN_TX_WAIT_SPINS;
+	/* From an interrupt handler there is no waiting at all: a handler that
+	   sat here for the full count would hold off everything at or below its
+	   priority for milliseconds, and the SDL sniffers cannot afford that.
+	   A full queue simply drops the frame. */
+	uint32_t Spins = (__get_IPSR() != 0) ? 0 : CAN_TX_WAIT_SPINS;
 
 	while (CAN0->TXFQS.bit.TFQF)
 	{
 		if (Spins == 0)
-		{
-			CAN_TxDropped += 1;
 			return false;
-		}
 		Spins -= 1;
 	}
 
@@ -231,36 +233,62 @@ static bool CAN_TxWaitForSlot(void)
 }
 
 
-bool CAN_TxStandard(uint16_t Id, const void *Data, uint32_t DataSize)
+/* Queue one frame.  Element0 is the complete TXBE_0 word.
+
+   This is called from both tasks and from interrupt handlers (the diagnostic
+   command responses), so claiming a queue slot has to be atomic: the put
+   index does not move until TXBAR is written, and two callers that read it
+   one inside the other would fill the same element - one frame lost, the
+   other sent with a mixture of both.  The wait for a free slot stays outside
+   the lock; only the claim, a few dozen instructions, is inside it. */
+static bool CAN_TxElement(uint32_t Element0, const void *Data, uint32_t DataSize)
 {
-	if (!CAN_TxWaitForSlot())
+	/* Classic CAN only: DLC equals the byte count up to 8 and not beyond. */
+	if (DataSize > 8)
 		return false;
 
-	uint8_t Index = CAN0->TXFQS.bit.TFQPI;
-	CanMramTxbe *TxBufferElement = &CAN_TxBuffer[Index];
-	TxBufferElement->TXBE_0.reg = CAN_TXBE_0_ID((uint32_t)Id << 18);
-	TxBufferElement->TXBE_1.reg = CAN_TXBE_1_DLC(DataSize);
-	memcpy((void *)&TxBufferElement->TXBE_DATA, Data, DataSize);
-	CAN0->TXBAR.reg = 1UL << Index;
+	for (uint8_t Attempt = 0; Attempt < 2; Attempt++)
+	{
+		if (!CAN_TxWaitForSlot())
+			break;
 
-	return true;
+		OS_InterruptDisable();
+
+		/* An interrupt may have taken the slot we waited for */
+		if (!CAN0->TXFQS.bit.TFQF)
+		{
+			uint8_t Index = CAN0->TXFQS.bit.TFQPI;
+			CanMramTxbe *TxBufferElement = &CAN_TxBuffer[Index];
+			TxBufferElement->TXBE_0.reg = Element0;
+			TxBufferElement->TXBE_1.reg = CAN_TXBE_1_DLC(DataSize);
+			memcpy((void *)&TxBufferElement->TXBE_DATA, Data, DataSize);
+			CAN0->TXBAR.reg = 1UL << Index;
+
+			OS_InterruptEnable();
+			return true;
+		}
+
+		OS_InterruptEnable();
+	}
+
+	OS_InterruptDisable();
+	CAN_TxDropped += 1;
+	OS_InterruptEnable();
+
+	return false;
+}
+
+
+bool CAN_TxStandard(uint16_t Id, const void *Data, uint32_t DataSize)
+{
+	return CAN_TxElement(CAN_TXBE_0_ID((uint32_t)Id << 18), Data, DataSize);
 }
 
 
 /* Transmit with a 29-bit extended identifier. */
 bool CAN_Tx(uint32_t Id, const void *Data, uint32_t DataSize)
 {
-	if (!CAN_TxWaitForSlot())
-		return false;
-
-	uint8_t Index = CAN0->TXFQS.bit.TFQPI;
-	CanMramTxbe *TxBufferElement = &CAN_TxBuffer[Index];
-	TxBufferElement->TXBE_0.reg = CAN_TXBE_0_XTD | CAN_TXBE_0_ID(Id);
-	TxBufferElement->TXBE_1.reg = CAN_TXBE_1_DLC(DataSize);	
-	memcpy((void *)&TxBufferElement->TXBE_DATA, Data, DataSize);
-	CAN0->TXBAR.reg = 1UL << Index;
-
-	return true;
+	return CAN_TxElement(CAN_TXBE_0_XTD | CAN_TXBE_0_ID(Id), Data, DataSize);
 }
 
 /* Drain Rx FIFO 0 and hand each accepted frame to the registered handler.
@@ -283,7 +311,13 @@ void CAN0_Handler(void)
 			const uint16_t Id = (uint16_t)((Element->RXF0E_0.reg >> 18) & 0x7FF);
 			const uint8_t Length = (uint8_t)((Element->RXF0E_1.reg >> 16) & 0x0F);
 
-			if (CAN_RxHandler)
+			/* A remote frame carries no data, so the element still holds
+			   whatever the last frame in this slot left there - which could
+			   be an old write command.  Nothing here uses remote or extended
+			   frames; ignore both. */
+			const bool Usable = !(Element->RXF0E_0.reg & (CAN_RXF0E_0_RTR | CAN_RXF0E_0_XTD));
+
+			if (CAN_RxHandler && Usable)
 				CAN_RxHandler(Id, (const uint8_t *)&Element->RXF0E_DATA[0], Length);
 
 			/* Acknowledge, releasing the element back to the FIFO */

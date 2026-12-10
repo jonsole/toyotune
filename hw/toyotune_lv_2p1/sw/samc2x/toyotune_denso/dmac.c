@@ -30,7 +30,15 @@ void DMAC_Handler(void)
 	{
 		const uint8_t IntChannel = (IntPending & DMAC_INTPEND_ID_Msk) >> DMAC_INTPEND_ID_Pos;
 		DMAC->CHID.reg = IntChannel;
-		DMAC_InterruptHandler[IntChannel](DMAC_InterruptData[IntChannel], IntChannel, IntPending);
+
+		/* A handler is expected to clear what it handles.  A channel with
+		   none must not have its interrupts enabled - but if one does, clear
+		   them here rather than call through a NULL pointer, or spin on a
+		   flag nobody will ever clear. */
+		if (DMAC_InterruptHandler[IntChannel])
+			DMAC_InterruptHandler[IntChannel](DMAC_InterruptData[IntChannel], IntChannel, IntPending);
+		else
+			DMAC->CHINTFLAG.reg = DMAC_CHINTFLAG_MASK;
 	
 		/* Get next pending interrupt */
 		IntPending = DMAC->INTPEND.reg;

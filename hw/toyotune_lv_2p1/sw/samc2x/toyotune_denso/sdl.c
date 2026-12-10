@@ -121,7 +121,15 @@ void SDL_Init(SDL_t *Sdl, uint8_t DmaChannel, uint8_t Instance, uint8_t RxPad, u
 
 	/* Configure and start transfer */
 	DMAC->CHCTRLB.reg = DMAC_CHCTRLB_TRIGACT_BEAT | DMAC_CHCTRLB_LVL(3) | DMAC_CHCTRLB_TRIGSRC(Sdl->RxUsartDmaTrigger) | DMAC_CHCTRLB_EVOE;
-	DMAC->CHINTENSET.reg = DMAC_CHINTENSET_MASK;
+	/* No channel interrupts.  The idle timer is what ends a capture; the only
+	   thing a DMA interrupt could report is the buffer filling without a
+	   pause (noise on an unpowered link, or the idle interrupt held off past
+	   a second burst), and SDL_DmaIdle recovers from that by itself - the
+	   channel stops, the timer still expires, and the oversized capture is
+	   thrown away by the callback's length check.  These used to be enabled
+	   with no handler registered, so that same event called through a NULL
+	   pointer instead. */
+	DMAC->CHINTENCLR.reg = DMAC_CHINTENCLR_MASK;
 	DMAC->CHCTRLA.reg = DMAC_CHCTRLA_ENABLE;
 
 	Sdl_Tc[DmaChannel] = Sdl;

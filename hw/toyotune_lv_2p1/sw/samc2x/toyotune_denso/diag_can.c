@@ -41,6 +41,13 @@
  *   4-5  value
  *   6-7  zero
  *
+ * A write is answered once, when it has finished: OK only if the ECU read the
+ * value back, VERIFY if it read back something else (the location is then in
+ * an unknown state - it may hold the new value, the old one, or whatever the
+ * ECU has since put there), TIMEOUT if the ECU never got that far.  BUSY is
+ * answered at once and means nothing was started.  Wait for the answer before
+ * sending the next write: there is one write at a time.
+ *
  * A periodic read emits the same response frame on its own schedule, so a
  * host decodes one layout for both.
  *
@@ -70,6 +77,8 @@
 #define DIAG_CAN_ERR_NOT_FOUND		(0x03)
 #define DIAG_CAN_ERR_SIZE			(0x04)
 #define DIAG_CAN_ERR_BUSY			(0x05)
+#define DIAG_CAN_ERR_VERIFY			(0x06)	/* write: the ECU read back something else */
+#define DIAG_CAN_ERR_TIMEOUT		(0x07)	/* write: the ECU never completed it */
 
 /* Bounded, and generous: the ECU link is the bottleneck long before this is. */
 #define DIAG_CAN_ENTRIES			(8)
@@ -173,8 +182,9 @@ static void DiagCan_EntryFree(Diag_ReadEntry_t *Entry)
 
 
 /* Unlink a queued entry by address.  Walks diag.c's list directly, which is
-   why this runs with interrupts disabled - the receive interrupt can take the
-   head of the same list. */
+   why this runs with interrupts disabled - the SERCOM0 interrupt preempts
+   this one.  The diag task takes the same lock around its own use of the
+   list and of ReadCurrent. */
 static bool DiagCan_Cancel(uint16_t Address, bool All)
 {
 	bool Removed = false;
@@ -223,14 +233,17 @@ static bool DiagCan_Cancel(uint16_t Address, bool All)
 }
 
 
-/* A completed read, one-shot or periodic, reports the same way. */
-/* The task advances Diag.WriteAddress while preparing the data phase, so
-   report the address that was actually asked for rather than reading it
-   back out of the diag state. */
-static void DiagCan_WriteComplete(bool Ok)
+/* diag.c advances Diag.WriteAddress as the write proceeds, so report the
+   address that was actually asked for rather than reading it back out of the
+   diag state.  Called from the diag task; the write stays busy until this
+   returns, so these two cannot be overwritten by the next command meanwhile. */
+static void DiagCan_WriteComplete(Diag_WriteResult_t Result)
 {
-	DiagCan_Respond(DIAG_CAN_OP_WRITE, Ok ? DIAG_CAN_OK : DIAG_CAN_ERR_BUSY,
-	                DiagCan_WriteAddress, DiagCan_WriteValue);
+	const uint8_t Status = (Result == DIAG_WRITE_OK)            ? DIAG_CAN_OK
+	                     : (Result == DIAG_WRITE_VERIFY_FAILED) ? DIAG_CAN_ERR_VERIFY
+	                     :                                        DIAG_CAN_ERR_TIMEOUT;
+
+	DiagCan_Respond(DIAG_CAN_OP_WRITE, Status, DiagCan_WriteAddress, DiagCan_WriteValue);
 }
 
 
@@ -238,8 +251,11 @@ static void DiagCan_WriteComplete(bool Ok)
    16-bit read, so a byte request has already fetched its neighbour and hiding
    that would claim a precision the link does not have.  See the top of this
    file. */
-static void DiagCan_ReadComplete(Diag_ReadEntry_t *Entry, uint16_t Value)
+static void DiagCan_ReadComplete(Diag_ReadEntry_t *Entry, uint16_t Address,
+                                 uint16_t Value, bool Final)
 {
+	/* Entry is only safe to dereference when Final: otherwise it is already
+	   back on the read list and a cancel may have freed it. */
 	/* The telemetry's own reads are not answers to anybody, so they go to the
 	   live block and nowhere else - no response frame, which would be
 	   unsolicited traffic on the diagnostic ID. */
@@ -250,12 +266,10 @@ static void DiagCan_ReadComplete(Diag_ReadEntry_t *Entry, uint16_t Value)
 		return;
 	}
 
-	const bool OneShot = (Entry->Period == 0);
+	DiagCan_Respond(Final ? DIAG_CAN_OP_READ : DIAG_CAN_OP_ADD_PERIODIC,
+	                DIAG_CAN_OK, Address, Value);
 
-	DiagCan_Respond(OneShot ? DIAG_CAN_OP_READ : DIAG_CAN_OP_ADD_PERIODIC,
-	                DIAG_CAN_OK, Entry->Address, Value);
-
-	if (OneShot)
+	if (Final)
 		DiagCan_EntryFree(Entry);
 }
 
@@ -331,39 +345,40 @@ static void DiagCan_Command(uint16_t Id, const uint8_t *Data, uint8_t Length)
 			break;
 
 		case DIAG_CAN_OP_WRITE:
-			if (Diag.WriteAddressReady || Diag.WriteDataReady)
-			{
-				DiagCan_Respond(Opcode, DIAG_CAN_ERR_BUSY, Address, Value);
-				break;
-			}
-
+		{
 			/* Size picks the width, and both are atomic in the ECU: 2 is a
 			   single st d,[y], 1 a single st a,[y].  A byte write is the one
 			   to use when the neighbouring byte must not be disturbed - a word
 			   write would have to read and rewrite it.  For Size 1 the byte is
 			   the LOW half of Value, so 0x00AB writes 0xAB. */
+			uint8_t Bytes[2];
+
 			if (Size == 1)
 			{
-				Diag.WriteBuffer[0] = (uint8_t)Value;
+				Bytes[0] = (uint8_t)Value;
 			}
 			else
 			{
-				Diag.WriteBuffer[0] = (uint8_t)(Value >> 8);
-				Diag.WriteBuffer[1] = (uint8_t)Value;
+				Bytes[0] = (uint8_t)(Value >> 8);
+				Bytes[1] = (uint8_t)Value;
 			}
 
-			Diag.WriteIndex = 0;
-			Diag.WriteSize = Size;
-			Diag.WriteWidth = Size;
-			Diag.WriteAddress = Address;
-			Diag.WriteAddressAck = 0;
-			Diag.WriteAddressReady = true;
+			/* Refused whole if a write is still in progress.  Nothing of
+			   this command is recorded in that case - in particular not the
+			   two variables below, which still describe the write that is. */
+			if (!Diag_WriteStart(&Diag, Address, Bytes, Size, Size))
+			{
+				DiagCan_Respond(Opcode, DIAG_CAN_ERR_BUSY, Address, Value);
+				break;
+			}
 
-			/* No response yet - DiagCan_WriteComplete sends it once the ECU has
-			   acknowledged the data, so an OK means the write actually landed. */
+			/* No response yet - DiagCan_WriteComplete sends it once the write
+			   has finished, so an OK means it actually landed.  That runs in
+			   the diag task, which cannot run before this handler returns. */
 			DiagCan_WriteAddress = Address;
 			DiagCan_WriteValue = (Size == 1) ? (Value & 0x00FF) : Value;
 			break;
+		}
 
 		default:
 			DiagCan_Rejected += 1;
