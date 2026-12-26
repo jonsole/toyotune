@@ -21,8 +21,21 @@ carry the full pin maps, Xplained Pro header positions and the conditioning
 network - read those rather than re-deriving.
 
 Currently wired to the ECU: **NE, G1, G2**, and the ECU's **IGT** back into
-PB08. Throttle (`PB05`) and MAP (`PA27`) are generated but **not connected**,
-which is why `Tps` reads 0 in telemetry.
+PB08. Throttle and MAP come from an SPI DAC but are **not connected**, which is
+why `Tps` reads 0 in telemetry. `PB05` and `PA27` are those DACs' chip selects,
+not the sensor voltages - wire from the DAC outputs.
+
+## MAP and throttle
+
+Plain globals, applied by the main loop, so writable live over SWD:
+
+- `MAP_Millibar` (uint16) - **absolute**, 1000 is atmospheric. The ECU calls
+  anything above about 2460 a failed sensor.
+- `Throttle_Percent` (uint8) - 0 to 100. The idle switch is not driven: ground
+  the ECU's IDL by hand.
+
+`bench_log.py log --map 700 --throttle 20` sets them and logs the result.
+These exist only in builds after 4c94e8f.
 
 ## Setting RPM
 
@@ -106,7 +119,8 @@ enough to trip the dash's 3 deg knock warning continuously. Write 0 to stop the
 ECU retarding at all, or 8-16 for occasional, more realistic knock.
 
 `PB09` also wants the `PA20` TDC marker looped back for `IGT_TimingPeriod` to
-work - both are on EXT1, so it is a short jumper.
+work - both are on EXT1, so it is a short jumper. `IGT_TimingCount` goes up with
+each new measurement; an unchanged count means the period is stale.
 
 ## Building and flashing
 
@@ -138,13 +152,11 @@ arm-none-eabi-nm build/release/stimulator.elf | grep -E "VRG_Rpm|Knock_Severity|
 
 - **`connect_mode=attach` is mandatory.** pyOCD's default halts the core, which
   stops the crank signals dead and makes the ECU lose sync.
-- **Leave the stimulator's CAN off the bus.** `main()` still calls
-  `CAN_Tx(CAN_TestTxId++, "Hello", 5)` unthrottled on an incrementing
-  identifier, which would saturate the bus and collide with the Toyotune
-  board's telemetry. Keep `PA24`/`PA25` disconnected.
-- Because of that call the main loop wedges in `CAN_Tx`'s wait once its queue
-  fills. Harmless for signal generation - VRG runs off timers and DMA, and
-  `VRG_SetRpm` has already run - but the `IGT_GetTimingPeriod()` readback in
-  that loop stops.
+- **Builds up to 4c94e8f must be kept off the CAN bus.** Their `main()` sends an
+  unthrottled test frame on an incrementing identifier. It floods a shared bus,
+  and wedges the main loop when nothing acknowledges. Later builds send nothing.
+- **Never use an ELF that is not the one flashed.** `set_rpm.py` and
+  `sweep_rpm.py` do not check, and a wrong ELF means writing to the wrong
+  address. `bench_log.py` compares flash with the ELF and refuses.
 - **Check USB enumeration before believing the board is dead.** The EDBG,
   Atmel-ICE and CANable have each dropped off USB independently on this bench.

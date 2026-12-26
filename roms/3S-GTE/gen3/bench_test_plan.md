@@ -32,13 +32,17 @@ recorded anywhere, so check these first:
 
 | Signal | Needed for | How |
 |---|---|---|
-| **MAP (PIM)** | 4, 6 | A pot giving 1.3–3.7 V. Below 0.51 V or above 4.51 V is a sensor fault. |
-| **IDL** (idle switch) | 3 | Grounded = throttle closed. Open = throttle open. |
+| **MAP (PIM)** | 4, 6 | A pot giving 1.3–3.7 V, or the output of the stimulator's MAP DAC. Below 0.51 V or above 4.51 V is a sensor fault. |
+| **IDL** (idle switch) | 3 | Grounded = throttle closed. Open = throttle open. Ground it by hand: the stimulator does not drive it. |
 | **TE1** | 3 | Grounded = diagnostic mode. |
 | **TE2** | 2 | Grounded = OBD output on. |
 | **Marker jumper** | 3, 4, 6 | Stimulator PA20 to PB09 (EXT1 pin 5 to pin 3). |
 | **IGF** | 7 only | Spark confirmation back to the ECU. Without it the ECU cuts fuel, but timing still works. |
 | **THW** | 6 | Already fixed at 390 Ω, about 73 °C. Knock control needs at least 62 °C. |
+
+**If you use the stimulator's DAC for MAP**, take the voltage from the DAC chip's own output. PA27
+and PB05 are only the chip-select lines for the MAP and throttle DACs, not the sensor voltages.
+`--map 1000` means atmospheric, and the ECU should then read about 101 kPa.
 
 > **MAP comes first.** If the ECU thinks the pressure sensor has failed, it uses about 103 kPa
 > **and locks the timing at 5° BTDC**. Tests 4 and 6 would then show nothing moving. The signs are
@@ -54,8 +58,35 @@ Keep below 4.1 V, where the boost cut starts.
 
 1. Read the board's present flash out to a file first, so there is a way back.
 2. Flash the `mr2-cpu1-debug` build of `0fac785` or later, then reset the board so that it runs.
-3. The two boards use the same chip. The Toyotune board is probe `J41800034284`; the stimulator is
+3. Flash the stimulator with its new release build. It makes MAP and throttle adjustable while
+   running, and the logging script needs it. The build it replaces is kept in
+   `build/before_20261226/`. Until this is done, `set_rpm.py` and `sweep_rpm.py` need
+   `--elf` pointing at that older copy, because the variables have moved.
+4. The two boards use the same chip. The Toyotune board is probe `J41800034284`; the stimulator is
    `ATML2419050200001722`. Always name the probe.
+
+### Logging
+
+`bench_log.py`, in `hw/toyotune_lv_2p1/sw/python`, records the spark angle, the CAN values and the
+ECU's own memory together, and prints the median of each. It never writes to the ECU.
+
+```
+.venv/Scripts/python.exe bench_log.py log --rpm 3000 --map 700 --knock 0 --label "70 kPa" --out scale.csv
+```
+
+Leave out `--map` if MAP comes from a pot. Leave out `--rpm`, `--map`, `--throttle` and `--knock` to
+change nothing. Repeated runs with the same `--out` add to one file. These columns are worked out
+for you:
+
+| Column | Meaning |
+|---|---|
+| `MeasuredDeg` | the real spark, against the stimulator's marker |
+| `CommandedDeg` | what the ECU meant, from `0x0175` |
+| `MeasuredLessCommanded` | the bench offset plus the lead; test 3 explains both |
+| `KnockFormulaDeg` | the test 6 formula, to compare with `KnockRetard` |
+| `DwellMs` | the dwell the ECU is asking for, from `0x0173` |
+
+A blank means that value stopped arriving.
 
 ### Limits to stay inside
 
@@ -124,8 +155,14 @@ SWD. It is the time in µs from the spark to the stimulator's 12.5° ATDC marker
 measured °BTDC = IGT_TimingPeriod × rpm × 0.000006 − 12.5
 ```
 
-Take the median of about ten readings, because the timer wraps every 17 seconds and one reading in a
-while will be nonsense. The marker comes once per two turns, so this measures one cylinder's spark.
+The script does this. Run it once per speed into one file, then let it draw the line:
+
+```
+.venv/Scripts/python.exe bench_log.py log --rpm 1000 --out reference.csv
+.venv/Scripts/python.exe bench_log.py fit reference.csv
+```
+
+The marker comes once per two turns, so this measures one cylinder's spark.
 
 ### It should not read a steady 10°
 
@@ -220,7 +257,8 @@ flat there.
 
 **Set up:** 3000 rpm, IDL and TE1 **open**. Knock control is off with the throttle closed. Stimulator
 settings that worked in September: `Knock_Severity` 255, `Knock_Count` 4, `Knock_Every` 20,
-`Knock_DelayDeg` 25.
+`Knock_DelayDeg` 25. All but the first are the power-up defaults, and `--knock` sets `Knock_Count`.
+Severity starts at 64, so set it to 255 over SWD.
 
 The applied retard should obey one formula at all times:
 

@@ -13,8 +13,20 @@
 #include "igt.h"
 #include "knock.h"
 
+#include <stdbool.h>
+
+#define IGT_TIMER_MASK	(0xFFFFFF)	/* TCC1 counts 24 bits, wrapping every 16.8 s */
+
 uint32_t IGT_CaptureTime;
-volatile uint32_t IGT_TimingPeriod = 0;	/* Period in uS from falling edge of IGT to 12.5 ATDC */
+
+/* Period in uS from falling edge of IGT to 12.5 ATDC, and how many times it has
+   been measured. Read over SWD: a changed count means a new measurement, an
+   unchanged one that the period is old news. Written count last, so a reader
+   that sees the count move has the period that goes with it. */
+volatile uint32_t IGT_TimingPeriod = 0;
+volatile uint32_t IGT_TimingCount = 0;
+
+static bool IGT_Seen;	/* A spark since the last marker */
 
 void TCC1_Handler(void) __attribute__ ((__interrupt__));
 void TCC1_Handler(void)
@@ -25,22 +37,23 @@ void TCC1_Handler(void)
 	if (Status & TCC_INTFLAG_MC0)
 	{
 		IGT_CaptureTime = TCC1->CC[0].reg;
+		IGT_Seen = true;
 		Knock_Trigger(Knock_Severity);
 	}
 	
-	/* Falling edge at 12.5 ATDC */
+	/* Falling edge at 12.5 ATDC. The capture register is read whether or not
+	   there is a spark to time, because reading it is what clears the flag. */
 	if (Status & TCC_INTFLAG_MC1)
-		IGT_TimingPeriod = TCC1->CC[1].reg - IGT_CaptureTime;
-}
+	{
+		const uint32_t Marker = TCC1->CC[1].reg;
 
-uint32_t IGT_GetTimingPeriod(void)
-{
-	return IGT_TimingPeriod;
-}
-
-void IGT_ClearTimingPeriod(void)
-{
-	IGT_TimingPeriod = 0;
+		if (IGT_Seen)
+		{
+			IGT_Seen = false;
+			IGT_TimingPeriod = (Marker - IGT_CaptureTime) & IGT_TIMER_MASK;
+			IGT_TimingCount += 1;
+		}
+	}
 }
 
 void IGT_Init(void)

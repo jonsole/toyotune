@@ -1,17 +1,19 @@
 /*
  * can.h
  *
- * CAN driver for the stimulator. Note the transmit path in main() is a bus
- * test, not telemetry - see the comment there before putting this board on a
- * bus shared with the Toyotune board.
+ * CAN driver for the stimulator. Nothing calls CAN_Tx() at present, so the
+ * board only listens and acknowledges.
  */
 
 
 #ifndef CAN_H_
 #define CAN_H_
 
+#include <stdbool.h>
+#include <stdint.h>
+
 void CAN_Init(void);
-void CAN_Tx(uint32_t Id, void *Data, uint32_t DataSize);
+bool CAN_Tx(uint32_t Id, void *Data, uint32_t DataSize);
 
 
 #endif /* CAN_H_ */

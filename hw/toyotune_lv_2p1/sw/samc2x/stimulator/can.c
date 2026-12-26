@@ -139,10 +139,12 @@ void CAN_Init(void)
 
 #define TX_END_FLAGS (CAN_IR_TC | CAN_IR_TOO | CAN_IR_PEA | CAN_IR_PED)
 
-void CAN_Tx(uint32_t Id, void *Data, uint32_t DataSize)
+/* Returns false, having sent nothing, if the queue is full. It must not wait
+   for a slot: with nothing on the bus to acknowledge, one never comes free. */
+bool CAN_Tx(uint32_t Id, void *Data, uint32_t DataSize)
 {
-	/* Wait if queue is full */
-	while (CAN0->TXFQS.bit.TFQF);
+	if (CAN0->TXFQS.bit.TFQF)
+		return false;
 
 	uint8_t Index = CAN0->TXFQS.bit.TFQPI;
 	CanMramTxbe *TxBufferElement = &CAN_TxBuffer[Index];
@@ -150,4 +152,6 @@ void CAN_Tx(uint32_t Id, void *Data, uint32_t DataSize)
 	TxBufferElement->TXBE_1.reg = CAN_TXBE_1_DLC(DataSize);	
 	memcpy((void *)&TxBufferElement->TXBE_DATA, Data, DataSize);
 	CAN0->TXBAR.reg = 1UL << Index;
+
+	return true;
 }

@@ -41,14 +41,6 @@ void EVSYS_Handler(void)
 	while (1);
 }
 
-volatile uint32_t UsPerRev;
-volatile int32_t Timing;
-
-volatile uint8_t Digit_Data[4];
-
-
-
-
 
 
 // PA18 - VRG Output
@@ -58,12 +50,12 @@ volatile uint8_t Digit_Data[4];
 // PA23 - Debug Rx
 // PA24	- CAN
 // PA25 - CAN
-// PA27 - PIM DAC CS
+// PA27 - PIM DAC CS - chip select, NOT the MAP voltage: that is the DAC's output pin
 
 // PB00 - SPI_DAC PAD 2 - MOSI
 // PB01 - SPI_DAC PAD 3 - CLK
 // PB03 - SPI_DAC 
-// PB05 - VTA DAC CS
+// PB05 - VTA DAC CS - likewise a chip select
 // PB08 - IGT Input
 // PB09 - IGT Sync - 10 BTDC - 12.5 ATDC Input
 // PB16 - VRG Output
@@ -110,20 +102,19 @@ int main(void)
 		
 	VRG_SetRpm(1000);
 
+	/* Everything time-critical runs from timers, DMA and interrupts. What is
+	   left is to carry MAP_Millibar and Throttle_Percent, written over SWD, out
+	   to the SPI DAC.
+
+	   This loop used to transmit an unthrottled CAN test frame on an
+	   incrementing identifier. With nothing on the bus to acknowledge it the
+	   queue filled and the loop stuck there for good; with something there, it
+	   flooded the bus. It also cleared IGT_TimingPeriod, which only the stall
+	   kept from racing with whoever was reading it over SWD. Both are gone:
+	   the stimulator now transmits nothing. */
     while (1)
 	{
-		static uint32_t CAN_TestTxId = 0;
-
-		CAN_Tx(CAN_TestTxId++, "Hello", 5);
-	
-
-		if (IGT_GetTimingPeriod() != 0)
-		{
-			UsPerRev = 60000000UL / VRG_GetRpm();
-			Timing = (36000UL * IGT_GetTimingPeriod() / UsPerRev) - 1250;
-
-			Debug("%d uS, %d\n", IGT_GetTimingPeriod(), Timing);
-			IGT_ClearTimingPeriod();
-		}
+		MAP_Poll();
+		Throttle_Poll();
 	}
 }
