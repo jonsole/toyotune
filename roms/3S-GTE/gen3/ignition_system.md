@@ -517,7 +517,7 @@ real-world units.
 | `var_flags_4D.3` (default PIM value) | 5° BTDC fixed | MAP sensor fault |
 | `var_flags_46.2` AND TE1 grounded | 10° BTDC fixed | For setting base timing |
 | `var_ignition_flags.2` (cranking) | about 5° BTDC, from the NE edge | |
-| IGF missing ≥ 5 sparks | Fuel cut | Misfire protection |
+| IGF missing for 4 sparks in a row | Fuel cut | Misfire protection |
 
 ---
 
