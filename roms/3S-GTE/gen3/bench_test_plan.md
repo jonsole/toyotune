@@ -318,7 +318,7 @@ timing to the fixed 10° line from test 3.
 | Claim | Test | Expect |
 |---|---|---|
 | One cylinder gets 3° less advance | 4500 rpm, `Map` above 60 kPa, throttle open. Scope the gaps between IGT falling edges | One spark in four is late by 3.05°, or 113 µs. All even at 3500 rpm |
-| Missing IGF cuts the fuel | Disconnect IGF | `LimiterFlags` bit 4 sets after 5 sparks |
+| Missing IGF cuts the fuel | Disconnect IGF | `LimiterFlags` bit 4 sets at the 4th missed confirmation in a row |
 | Injector dead time is added when firing | Scope an injector output. Needs IGF | Width is `InjPw` + 0.63 ms at 12 V, or + 0.47 ms at 14 V |
 | Positive `var_adc_lambda` means lean | OX below 0.45 V, read memory `0x005F` | Counts up. Above 0.45 V it counts down |
 

@@ -78,7 +78,7 @@ The ignition scheduling section calculates timing at NE positions 1 and 3, and a
 
 ### Position 4 — Dwell Adjustment
 
-At NE position 4, if RPM ≥ 3000 and `var_ignition_flags.2` is clear, the start of charging is recalculated from the latest timing value. It can only be moved **earlier**.
+At NE position 4, below 1500 rpm and with `var_ignition_flags.2` clear, the start of charging is recalculated using the newest crank period. It can only be moved **earlier**, and only if charging has not already started. At 1500 rpm and above this step is skipped.
 
 ### Positions 1 and 3 — Compute Ignition Timing and Schedule the Coil
 
@@ -203,24 +203,31 @@ Fires when TIMER matches CPR0. `LDOUT.0` shows which event just happened.
 
 ### IGF monitoring
 
-Once per spark, the IGF signal (ASR0 input) is checked:
+Once per spark, when the next charge starts, the IGF signal (ASR0 input) is checked. `var_igf_miss_count` is two separate byte counters: the high byte drives the fuel cut and the low byte (`igf_error_count` below) drives the fault code.
 
 ```
 if IRQLL.4 set (IGF received):
-    clear IGF fuel-cut flag and error flag
-    reset miss counter to 1
+    clear the fuel-cut flag (var_limiter_flags.4) and error flag (var_error_flags1.2)
+    var_igf_miss_count high byte = 1, igf_error_count = 1
 else:
-    increment var_igf_miss_count (clamped at 0xFF)
-    if var_igf_miss_count >= 5:
+    increment var_igf_miss_count high byte (clamped at 0xFF)
+    if it is >= 5:
         set var_limiter_flags.4 → FUEL CUT (missing IGF)
-    if RPM ≥ 3000 AND battery ≥ 8.9V AND not starter:
-        increment igf_error_count
-        if igf_error_count >= 9 AND var_4ms_cnt_igf_timer >= 0x3F:
+
+    if var_4ms_cnt_ne_C2 < 0x3F (under 252 ms since the starter engaged),
+       or RPM ≥ 3000 AND (battery < 8.9V OR starter on):
+        igf_error_count = 1         ; this miss does not count
+    else:
+        if igf_error_count <= 1: var_4ms_cnt_igf_timer = 0
+        increment igf_error_count (clamped at 0xFF)
+        if igf_error_count >= 9 AND var_4ms_cnt_igf_timer >= 0x3F (252 ms):
             set var_error_flags1.2 (IGF missing error)
             set var_flags_4D.4 (too many missing IGF)
 ```
 
-**IGF battery threshold:** 0x73 ≈ 8.9V. Below this the error logging is suppressed.
+**Both counters restart at 1, not 0.** After a good spark, the *fourth* miss in a row cuts the fuel. The fault needs eight in a row, and at least 252 ms since the first of them.
+
+**The battery and starter only matter at 3000 rpm and above.** There, a miss with the battery under 8.9 V (0x73) or the starter on is ignored and resets `igf_error_count`. Below 3000 rpm every miss counts, whatever the battery or starter is doing. Neither condition affects the fuel cut.
 
 ---
 
@@ -312,8 +319,8 @@ int_vector_9_ignition  [fires at each CPR0 match]
 
 IGF monitoring
   IRQLL.4 (ASR0 edge) → if missing:
-    var_igf_miss_count++ → ≥5 → FUEL CUT (var_limiter_flags.4)
-    igf_error_count++   → ≥9 → var_error_flags1.2 (IGF error flag)
+    var_igf_miss_count++ → ≥5 (4th miss in a row) → FUEL CUT (var_limiter_flags.4)
+    igf_error_count++   → ≥9 (8th in a row, ≥252 ms) → var_error_flags1.2 (IGF error flag)
 ```
 
 ---

@@ -414,7 +414,7 @@ engine stalls, the ECU fires it anyway. That stops the coil overheating.
 
 ### Checking that it worked
 
-The igniter sends back a pulse (**IGF**) after each spark. If **five** in a row
+The igniter sends back a pulse (**IGF**) after each spark. If **four** in a row
 are missing, the fuel is cut, so unburnt fuel does not reach the catalyst.
 
 ---
@@ -473,7 +473,7 @@ intake air or an active limiter, and then adjusted against measured pressure.
 | Road speed | 180 km/h, above 4000 rpm |
 | Boost | about 17.6 psi for 0.4 s |
 | Overrun | throttle closed for 0.1 s above about 1350 rpm (higher when cold) |
-| Missing spark confirmation | 5 in a row |
+| Missing spark confirmation | 4 in a row |
 
 ---
 
