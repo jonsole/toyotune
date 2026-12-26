@@ -158,13 +158,24 @@ int16_t ECU_ScalePimKpa10(uint16_t PimRaw)
 
 
 /***************************************************************************************/
-/* Knock retard, about 0.5 degrees per count (ecu.h, from the disassembly).
-   Returned as a positive magnitude of retard in hundredths of a degree, so
-   255 counts is 127.50 degrees - far beyond anything real, but the type
-   carries it rather than wrapping. */
-#define ECU_RETARD_DEG100_PER_COUNT	(50)
+/* Knock retard, 30/256 = 0.1171875 degrees per count.
+
+   Not a fitted figure. The ECU's 16-bit timing value counts 256 to one NE
+   pulse, and an NE pulse is 30 crank degrees (24 per 720): see
+   ignition_timing_to_cpr in D151803-9651, which multiplies the high byte by
+   ne_sum3 / 6. The retards are subtracted from that value one for one in
+   iv6_ne_process, so they share its scale. This used to be 0.5 degrees per
+   count, which read 4.27 times too high.
+
+   In hundredths of a degree that is 3000/256, reduced to 375/32 and rounded.
+   Returned as a positive magnitude of retard; 255 counts is 29.88 degrees. */
+#define ECU_RETARD_DEG100_NUM	(375u)
+#define ECU_RETARD_DEG100_SHIFT	(5u)
 
 int16_t ECU_ScaleRetardDeg100(uint8_t RetardRaw)
 {
-	return (int16_t)((int32_t)RetardRaw * ECU_RETARD_DEG100_PER_COUNT);
+	uint32_t Scaled = ((uint32_t)RetardRaw * ECU_RETARD_DEG100_NUM) +
+	                  (1u << (ECU_RETARD_DEG100_SHIFT - 1u));
+
+	return (int16_t)(Scaled >> ECU_RETARD_DEG100_SHIFT);
 }

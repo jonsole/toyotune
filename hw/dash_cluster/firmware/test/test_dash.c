@@ -555,9 +555,9 @@ static void TestKnockThreshold(void)
 	Telemetry_Handle(0x407, Live, 8, 1020);
 	CHECK(Pages_WarningActive(1020), "knock above threshold warns");
 
-	/* MEDIUM2's retard sum is NOT knock. Outside test mode it carries a fixed
-	   13 degrees, so reading it as knock would hold the warning on
-	   permanently. With knock itself back to zero, a large sum must not warn. */
+	/* MEDIUM2's retard sum is NOT knock. It also carries the overrun and
+	   limiter retards, so reading it as knock would raise the warning on
+	   every lift-off. With knock itself back to zero, a large sum must not warn. */
 	SignalStore_Init();
 	Live[0] = 0;
 	Live[1] = 0;

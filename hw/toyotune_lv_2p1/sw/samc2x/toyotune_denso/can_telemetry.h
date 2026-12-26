@@ -26,6 +26,12 @@
  *     raw counts; MEDIUM1 regrouped to four 16-bit values; knock retards
  *     moved to the new MEDIUM3; injector duty derived into MEDIUM2; INFO
  *     added. Not compatible with any earlier capture.
+ *     Layout and units have not changed since, so neither has the number, but
+ *     captures from builds before 2026-12-26 carry every retard signal 4.27
+ *     times too high (0.5 degrees per count instead of 30/256). Those builds'
+ *     LIVE KnockRetard was also the ECU's integrator, resting at 26 counts,
+ *     rather than the retard applied, and four raw signals carried the wrong
+ *     ECU byte: MaxRetardRaw, LambdaTrimRaw, IgnTimingRaw and IscvDutyRaw.
  */
 #define TOYOTUNE_TELEMETRY_PROTOCOL_VERSION	(1)
 

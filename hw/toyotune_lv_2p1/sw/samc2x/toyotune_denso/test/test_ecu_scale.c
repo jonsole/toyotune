@@ -264,9 +264,12 @@ static void TestKnockRetard(void)
 	printf("knock retard\n");
 
 	CHECK(ECU_ScaleRetardDeg100(0) == 0, "no retard is zero");
-	CHECK(ECU_ScaleRetardDeg100(2) == 100, "0.5 deg per count");
-	CHECK(ECU_ScaleRetardDeg100(20) == 1000, "20 counts is 10 degrees");
-	CHECK(ECU_ScaleRetardDeg100(255) == 12750, "full scale stays in int16");
+	/* 256 counts is one NE pulse, 30 crank degrees, so 128 is exactly 15. */
+	CHECK(ECU_ScaleRetardDeg100(128) == 1500, "128 counts is 15 degrees");
+	CHECK(ECU_ScaleRetardDeg100(32) == 375, "32 counts is 3.75 degrees");
+	CHECK(ECU_ScaleRetardDeg100(1) == 12, "one count rounds to 0.12");
+	CHECK(ECU_ScaleRetardDeg100(0x1A) == 305, "the ECU's resting value is 3.05");
+	CHECK(ECU_ScaleRetardDeg100(255) == 2988, "full scale is just under 30");
 	CHECK(ECU_ScaleRetardDeg100(10) > 0, "retard is a positive magnitude");
 }
 

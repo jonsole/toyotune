@@ -169,15 +169,15 @@ static ECU_DmaData2_t Cpu2;
 static DiagCan_LiveBlock_t Live;
 
 /* A plausible running engine: 3000 rpm, atmospheric manifold pressure, 4ms
-   of injector, 82 C coolant, 14.6 V, a 10 degree retard sum of which the
-   live-read knock integrator is 6.5. */
+   of injector, 82 C coolant, 14.6 V, a 2.34 degree retard sum and a
+   live-read applied knock retard of 1.52. */
 static void BuildSnapshot(void)
 {
 	memset(&Cpu1, 0, sizeof(Cpu1));
 	memset(&Cpu2, 0, sizeof(Cpu2));
 	memset(&Live, 0, sizeof(Live));
 
-	Live.KnockRetard = 13;                                      /* 6.50 deg */
+	Live.KnockRetard = 13;                                      /* 1.52 deg */
 
 	SetBe16(&Cpu2, offsetof(ECU_DmaData2_t, RpmX5p12), 15360);  /* 3000 rpm */
 	SetBe16(&Cpu1, offsetof(ECU_DmaData1_t, Tps), 0x1234);      /* raw */
@@ -189,15 +189,15 @@ static void BuildSnapshot(void)
 	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, Tham), 134);
 	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, Battery), 188);       /* ~14.6 V */
 
-	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, IgnRetardSum), 20);   /* 10.00 deg */
+	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, IgnRetardSum), 20);   /* 2.34 deg */
 	SetU8(&Cpu2, offsetof(ECU_DmaData2_t, IgnTiming), 0x5A);    /* raw */
-	SetU8(&Cpu2, offsetof(ECU_DmaData2_t, IscvDuty), 0x40);     /* raw */
+	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, ObdIscv), 0x40);      /* raw */
 	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, AdcLambda), 0x77);    /* raw */
 	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, PwLoopMode), 0xC8);   /* closed loop */
 
-	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 0, 2);   /* 1.00 */
-	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 1, 4);   /* 2.00 */
-	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 2, 6);   /* 3.00 */
+	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 0, 2);   /* 0.23 */
+	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 1, 4);   /* 0.47 */
+	SetU8(&Cpu1, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 2, 6);   /* 0.70 */
 	SetU8(&Cpu2, offsetof(ECU_DmaData2_t, LambdaTrim), 0x33);
 	SetU8(&Cpu2, offsetof(ECU_DmaData2_t, MaxRetard), 0x44);
 
@@ -267,9 +267,9 @@ static void TestMedium2Frame(void)
 	CHECK_NEAR(GetBe16(SentData, 0), 1000, 2,
 	           "derived InjDuty: 4ms at 3000 rpm is 10%%");
 
-	CHECK(GetBe16Signed(SentData, 2) == 1000, "IgnRetardSum 20 counts is 10.00 deg");
+	CHECK(GetBe16Signed(SentData, 2) == 234, "IgnRetardSum 20 counts is 2.34 deg");
 	CHECK(SentData[4] == 0x5A, "IgnTiming passes through raw");
-	CHECK(SentData[5] == 0x40, "IscvDuty passes through raw");
+	CHECK(SentData[5] == 0x40, "IscvDuty is CPU1's ObdIscv, raw");
 	CHECK(SentData[6] == 0x77, "AdcLambda passes through raw");
 	CHECK(SentData[7] == 0xC8, "PwLoopMode passes through raw");
 }
@@ -277,14 +277,14 @@ static void TestMedium2Frame(void)
 
 static void TestMedium3Frame(void)
 {
-	printf("MEDIUM3 frame - per-cylinder knock\n");
+	printf("MEDIUM3 frame - learned knock values\n");
 	CanTelemetry_SendFrame(CAN_FRAME_MEDIUM3, &Cpu1, &Cpu2, &Live);
 
 	CHECK(SentId == TOYOTUNE_CAN_ID_MEDIUM3, "identifier should be base+5");
 
-	CHECK(GetBe16Signed(SentData, 0) == 100, "cylinder 1: 2 counts is 1.00 deg");
-	CHECK(GetBe16Signed(SentData, 2) == 200, "cylinder 2: 4 counts is 2.00 deg");
-	CHECK(GetBe16Signed(SentData, 4) == 300, "cylinder 3: 6 counts is 3.00 deg");
+	CHECK(GetBe16Signed(SentData, 0) == 23, "band 0: 2 counts is 0.23 deg");
+	CHECK(GetBe16Signed(SentData, 2) == 47, "band 1: 4 counts is 0.47 deg");
+	CHECK(GetBe16Signed(SentData, 4) == 70, "band 2: 6 counts is 0.70 deg");
 	CHECK(SentData[6] == 0x33, "LambdaTrim raw");
 	CHECK(SentData[7] == 0x44, "MaxRetard raw");
 }
@@ -303,17 +303,60 @@ static void TestSlowFrame(void)
 
 static void TestLiveFrame(void)
 {
-	printf("LIVE frame - the knock integrator read from CPU1's RAM\n");
+	printf("LIVE frame - the applied knock retard read from CPU1's RAM\n");
 
 	BuildSnapshot();
 	CanTelemetry_SendFrame(CAN_FRAME_LIVE, &Cpu1, &Cpu2, &Live);
 
 	CHECK(SentId == TOYOTUNE_CAN_ID_LIVE, "identifier should be base+7");
-	CHECK(GetBe16Signed(SentData, 0) == 650, "13 counts of knock is 6.50 deg");
+	CHECK(GetBe16Signed(SentData, 0) == 152, "13 counts of knock is 1.52 deg");
+
+	/* No knock must read as no retard: the gauge rests at zero. */
+	Live.KnockRetard = 0;
+	CanTelemetry_SendFrame(CAN_FRAME_LIVE, &Cpu1, &Cpu2, &Live);
+	CHECK(GetBe16Signed(SentData, 0) == 0, "no applied retard is 0.00 deg");
 
 	/* The point of the separate frame: it must not be the retard sum. */
-	CHECK(GetBe16Signed(SentData, 0) != 1000,
-	      "LIVE carries the knock integrator, not MEDIUM2's retard sum");
+	BuildSnapshot();
+	CanTelemetry_SendFrame(CAN_FRAME_LIVE, &Cpu1, &Cpu2, &Live);
+	CHECK(GetBe16Signed(SentData, 0) != 234,
+	      "LIVE carries the applied knock retard, not MEDIUM2's retard sum");
+}
+
+
+/* Every byte of both blocks set to the low byte of its own MR2 CPU1 address,
+   so what a frame sends says which address it came from. The addresses are
+   literals from the D151803-9651 disassembly, not offsetof(), because the
+   fault this guards against was the struct itself: its tail once sat one byte
+   late and four signals quietly carried their neighbours. */
+static void TestDmaLayout(void)
+{
+	printf("DMA layout - each raw signal comes from its own ECU address\n");
+
+	for (uint32_t i = 0; i < sizeof(Cpu1); i++)
+		((uint8_t *)&Cpu1)[i] = (uint8_t)(0x200 + i);
+	for (uint32_t i = 0; i < sizeof(Cpu2); i++)
+		((uint8_t *)&Cpu2)[i] = (uint8_t)(0x226 + i);
+
+	CanTelemetry_SendFrame(CAN_FRAME_MEDIUM2, &Cpu1, &Cpu2, &Live);
+	CHECK(SentData[4] == 0x3C, "IgnTimingRaw is 0x23C, got 0x2%02X", SentData[4]);
+	CHECK(SentData[5] == 0x19, "IscvDutyRaw is 0x219, got 0x2%02X", SentData[5]);
+	CHECK(SentData[6] == 0x12, "LambdaRaw is 0x212, got 0x2%02X", SentData[6]);
+	CHECK(SentData[7] == 0x1C, "PwLoopMode is 0x21C, got 0x2%02X", SentData[7]);
+
+	CanTelemetry_SendFrame(CAN_FRAME_MEDIUM3, &Cpu1, &Cpu2, &Live);
+	CHECK(SentData[6] == 0x3B, "LambdaTrimRaw is 0x23B, got 0x2%02X", SentData[6]);
+	CHECK(SentData[7] == 0x3A, "MaxRetardRaw is 0x23A, got 0x2%02X", SentData[7]);
+
+	CanTelemetry_SendFrame(CAN_FRAME_SLOW, &Cpu1, &Cpu2, &Live);
+	CHECK(SentData[0] == 0x0D, "NvTrimPimRaw is 0x20D, got 0x2%02X", SentData[0]);
+	CHECK(SentData[1] == 0x10, "NvTrimO2Raw is 0x210, got 0x2%02X", SentData[1]);
+	CHECK(SentData[2] == 0x31, "FuelTrimRaw is 0x231, got 0x2%02X", SentData[2]);
+	for (uint32_t i = 0; i < 5; i++)
+		CHECK(SentData[3 + i] == 0x1E + i, "flag byte %u is 0x2%02X, got 0x2%02X",
+		      (unsigned)i, (unsigned)(0x1E + i), SentData[3 + i]);
+
+	BuildSnapshot();
 }
 
 
@@ -504,6 +547,7 @@ int main(int argc, char **argv)
 	TestMedium3Frame();
 	TestSlowFrame();
 	TestLiveFrame();
+	TestDmaLayout();
 	TestInfoFrame();
 
 	printf("---------------------------\n");

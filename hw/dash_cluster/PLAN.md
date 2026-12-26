@@ -160,9 +160,9 @@ signal's width later.
 | Tps | `Tps` | `uint16` | 0.01 % | **Needs work** — requires closed/WOT endpoints |
 | Ect | `Ect` | `int16` | 0.01 degC | **Known** — curve in §3.6, `X = var_ect/256` |
 | Tha / Tham | `Tha`, `Tham` | `int16` | 0.01 degC | **Known** — same curve, §3.6 |
-| IgnTiming | `ECU_DmaData2_t.IgnTiming` | `int16` | 0.01 deg BTDC | **Ambiguous** — two conflicting pairs, see §3.6b |
-| KnockRetard, per-cyl x3 | `KnockRetard`, `KnockRetardInfo[3]` | `int16` | 0.01 deg | **Partly known** — notes say ~0.5 deg/count, confirm |
-| IscvDuty | `IscvDuty` | `uint16` | 0.01 % | **Needs work** |
+| IgnTiming | `ECU_DmaData2_t.IgnTiming` | `int16` | 0.01 deg BTDC | **Known** — `raw * 60/256 - 5`, see §3.6b; still sent raw |
+| KnockRetard, per-cyl x3 | `KnockRetard`, `KnockRetardInfo[3]` | `int16` | 0.01 deg | **Known** — 30/256 deg/count, see 3.6c. `KnockRetard` is the retard applied (CPU1 `0x216`) |
+| IscvDuty | `ECU_DmaData1_t.ObdIscv` | `uint16` | 0.01 % | **Known** — 0.4 % per count, but only updated while TE2 is grounded; still sent raw |
 | AdcLambda | `AdcLambda` | `uint16` | 0.001 V | **Needs work** — ADC reference scaling |
 | LambdaTrim, FuelTrim, NvTrim* | various | `int16` | 0.01 % | **Needs work** — confirm zero point and sign |
 | ErrorFlags1/2, Flags1, Flags46, LimiterFlags, PwLoopMode | various | `uint8` | raw | Pass through; describe bits as DBC value tables |
@@ -317,7 +317,11 @@ The firmware and DBC currently use `0.0775` with **no offset**, which reads
 about 0.04 V high at 14.6 V. Minor, but free to fix while the scaling work is
 open.
 
-### 3.6b Ignition timing — the sheet is ambiguous, still open
+### 3.6b Ignition timing — the sheet is ambiguous (resolved 2026-12-26)
+
+**Resolved from the disassembly:** ignition timing is 30/256 = 0.117 deg per count, the
+unused `(86, -5)`/`(128, -10)` pair. See `roms/3S-GTE/gen3/ignition_system.md`. The
+original note follows.
 
 `convert.xlsx` rows 13-15 hold a linear interpolation for ignition timing, but
 **two conflicting calibration pairs sit side by side**:
@@ -335,7 +339,16 @@ describes a retard quantity and may not be the right scale for
 before trusting either.** `IgnAdvanceHi`/`Lo` (`0x246`/`0x247`) is a 16-bit
 absolute advance and is probably the better source for a timing display.
 
-### 3.6c KnockRetardInfo[] - the 0.5 deg/count note looks wrong
+(That last sentence was wrong: `0x246`/`0x247` are two separate extra-advance bytes, now
+named `IgnCylAdvanceHi`/`Lo`.)
+
+### 3.6c KnockRetardInfo[] - the 0.5 deg/count note was wrong (resolved 2026-12-26)
+
+**Resolved from the disassembly.** Every retard byte is **30/256 = 0.117 deg per
+count**, now fixed in `ecu_scale.c`. The 154 counts below are `0x9A`, the ECU's default
+*learned* value (18.05 deg), held per RPM band rather than per cylinder, and a higher
+value means less retard. See `roms/3S-GTE/gen3/knock_sensor_system.md`. The original
+note follows.
 
 **Found on the bench 2026-09-05**, first run of the scaled telemetry against
 the stimulator: `KnockRetardCyl1/2/3` all read a rock-steady **77.00 degrees**

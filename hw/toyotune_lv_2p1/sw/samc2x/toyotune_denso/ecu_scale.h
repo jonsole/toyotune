@@ -93,8 +93,11 @@ extern uint16_t ECU_ScaleBatteryV100(uint8_t BatteryRaw);
    there. */
 extern int16_t ECU_ScalePimKpa10(uint16_t PimRaw);
 
-/* Knock retard, from the live knock read, KnockRetardInfo[] or KnockRetardCpu2
-   - and the retard sum IgnRetardSum, which shares the units.
+/* Knock retard, from the live knock read, KnockRetardInfo[] or MaxRetard
+   - and the retard sum IgnRetardSum, which shares the units.  All are
+   30/256 = 0.117 degrees per count.
+   KnockRetardInfo[] is not retard as such: it holds learned values where
+   HIGHER means less retard.
    Returns hundredths of a degree as a POSITIVE magnitude of retard - "4.50"
    means 4.5 degrees pulled out, not added. */
 extern int16_t ECU_ScaleRetardDeg100(uint8_t RetardRaw);

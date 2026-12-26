@@ -72,8 +72,8 @@ typedef enum
 	SIGNAL_BUS_OFF_RECOVERIES,
 
 	/* LIVE, 50 ms - read out of the ECU's RAM by the board. Knock retard is
-	   CPU1's integrator var_knock_retard, hundredths of a degree: what knock
-	   alone is costing the spark. Absent, not stale-repeated, when the board
+	   the amount CPU1's knock control is applying, hundredths of a degree:
+	   what knock alone is costing the spark, zero at rest. Absent, not stale-repeated, when the board
 	   cannot read it. */
 	SIGNAL_KNOCK_RETARD,
 

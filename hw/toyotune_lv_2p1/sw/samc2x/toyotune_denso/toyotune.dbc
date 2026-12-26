@@ -20,7 +20,7 @@ BO_ 1025 TT_Cpu1_Medium1: 8 TT_CPU1
 
 BO_ 1026 TT_Cpu1_Medium2: 8 TT_CPU1
  SG_ InjDuty : 7|16@0+ (0.01,0) [0|200] "%" Vector__XXX
- SG_ IgnRetardSum : 23|16@0- (0.01,0) [0|130] "deg" Vector__XXX
+ SG_ IgnRetardSum : 23|16@0- (0.01,0) [0|30] "deg" Vector__XXX
  SG_ IgnTimingRaw : 39|8@0+ (1,0) [0|255] "" Vector__XXX
  SG_ IscvDutyRaw : 47|8@0+ (1,0) [0|255] "" Vector__XXX
  SG_ LambdaRaw : 55|8@0+ (1,0) [0|255] "" Vector__XXX
@@ -78,7 +78,7 @@ BO_ 1057 TT_Cpu2_Medium1: 8 TT_CPU2
 
 BO_ 1058 TT_Cpu2_Medium2: 8 TT_CPU2
  SG_ InjDuty : 7|16@0+ (0.01,0) [0|200] "%" Vector__XXX
- SG_ IgnRetardSum : 23|16@0- (0.01,0) [0|130] "deg" Vector__XXX
+ SG_ IgnRetardSum : 23|16@0- (0.01,0) [0|30] "deg" Vector__XXX
  SG_ IgnTimingRaw : 39|8@0+ (1,0) [0|255] "" Vector__XXX
  SG_ IscvDutyRaw : 47|8@0+ (1,0) [0|255] "" Vector__XXX
  SG_ LambdaRaw : 55|8@0+ (1,0) [0|255] "" Vector__XXX
@@ -135,17 +135,17 @@ CM_ SG_ 1025 Tham "Manifold air temperature";
 CM_ SG_ 1025 Battery "Battery voltage";
 CM_ BO_ 1026 "Period 100 ms.";
 CM_ SG_ 1026 InjDuty "Injector duty, derived from InjPw and Rpm";
-CM_ SG_ 1026 IgnRetardSum "NOT knock alone: the sum CPU1 subtracts from its spark ceiling - overrun advance + knock command + 13 deg outside test mode + limiter ramp. Knock is Live.KnockRetard";
-CM_ SG_ 1026 IgnTimingRaw "Ignition timing, RAW - scaling ambiguous, see PLAN.md 3.6b";
-CM_ SG_ 1026 IscvDutyRaw "Idle valve duty, RAW - transfer function not established";
+CM_ SG_ 1026 IgnRetardSum "NOT knock alone: the sum CPU1 subtracts from its spark ceiling - overrun retard + knock command + limiter ramp. Knock is Live.KnockRetard";
+CM_ SG_ 1026 IgnTimingRaw "Main ignition map advance before corrections, RAW. deg BTDC = raw * 0.234 - 5";
+CM_ SG_ 1026 IscvDutyRaw "Idle valve duty, RAW, 0.4 % per count. Only updated while TE2 is grounded, otherwise holds its last value";
 CM_ SG_ 1026 LambdaRaw "Narrowband O2 ADC, RAW - not a wideband reading";
 CM_ SG_ 1026 PwLoopMode "0 open loop, 200 closed loop";
 CM_ BO_ 1029 "Period 100 ms.";
-CM_ SG_ 1029 KnockRetardCyl1 "Per-cylinder knock retard";
-CM_ SG_ 1029 KnockRetardCyl2 "Per-cylinder knock retard";
-CM_ SG_ 1029 KnockRetardCyl3 "Per-cylinder knock retard";
-CM_ SG_ 1029 LambdaTrimRaw "RAW - zero point and sign not established";
-CM_ SG_ 1029 MaxRetardRaw "RAW - CPU2's maximum retard";
+CM_ SG_ 1029 KnockRetardCyl1 "Learned knock value, low RPM band (not a cylinder). HIGHER means less retard; default 18.05";
+CM_ SG_ 1029 KnockRetardCyl2 "Learned knock value, mid RPM band (not a cylinder). HIGHER means less retard; default 18.05";
+CM_ SG_ 1029 KnockRetardCyl3 "Learned knock value, high RPM band (not a cylinder). HIGHER means less retard; default 18.05";
+CM_ SG_ 1029 LambdaTrimRaw "Fuel trim from CPU2, RAW. 128 is neutral, higher adds fuel";
+CM_ SG_ 1029 MaxRetardRaw "CPU2's map limit on knock retard, RAW. 0.117 deg per count";
 CM_ BO_ 1027 "Period 500 ms.";
 CM_ SG_ 1027 NvTrimPimRaw "Learned MAP trim, RAW";
 CM_ SG_ 1027 NvTrimO2Raw "Learned O2 trim, RAW";
@@ -164,7 +164,7 @@ CM_ SG_ 1030 CpuIndex "Which Denso CPU this board is attached to";
 CM_ SG_ 1030 TxDropped "Frames dropped, saturating. Non-zero means the bus is unhappy";
 CM_ SG_ 1030 BusOffRecoveries "Bus-off recoveries, saturating";
 CM_ BO_ 1031 "Period 50 ms.";
-CM_ SG_ 1031 KnockRetard "Knock retard: CPU1's integrator var_knock_retard, read live from RAM 0x01B3";
+CM_ SG_ 1031 KnockRetard "Knock retard actually applied: CPU1's dmatx_knock_retard_applied, read live from RAM 0x0216. Zero at rest";
 CM_ BO_ 1056 "Period 20 ms.";
 CM_ SG_ 1056 Rpm "Engine speed";
 CM_ SG_ 1056 TpsRaw "Throttle position, RAW ADC - transfer function not established";
@@ -177,17 +177,17 @@ CM_ SG_ 1057 Tham "Manifold air temperature";
 CM_ SG_ 1057 Battery "Battery voltage";
 CM_ BO_ 1058 "Period 100 ms.";
 CM_ SG_ 1058 InjDuty "Injector duty, derived from InjPw and Rpm";
-CM_ SG_ 1058 IgnRetardSum "NOT knock alone: the sum CPU1 subtracts from its spark ceiling - overrun advance + knock command + 13 deg outside test mode + limiter ramp. Knock is Live.KnockRetard";
-CM_ SG_ 1058 IgnTimingRaw "Ignition timing, RAW - scaling ambiguous, see PLAN.md 3.6b";
-CM_ SG_ 1058 IscvDutyRaw "Idle valve duty, RAW - transfer function not established";
+CM_ SG_ 1058 IgnRetardSum "NOT knock alone: the sum CPU1 subtracts from its spark ceiling - overrun retard + knock command + limiter ramp. Knock is Live.KnockRetard";
+CM_ SG_ 1058 IgnTimingRaw "Main ignition map advance before corrections, RAW. deg BTDC = raw * 0.234 - 5";
+CM_ SG_ 1058 IscvDutyRaw "Idle valve duty, RAW, 0.4 % per count. Only updated while TE2 is grounded, otherwise holds its last value";
 CM_ SG_ 1058 LambdaRaw "Narrowband O2 ADC, RAW - not a wideband reading";
 CM_ SG_ 1058 PwLoopMode "0 open loop, 200 closed loop";
 CM_ BO_ 1061 "Period 100 ms.";
-CM_ SG_ 1061 KnockRetardCyl1 "Per-cylinder knock retard";
-CM_ SG_ 1061 KnockRetardCyl2 "Per-cylinder knock retard";
-CM_ SG_ 1061 KnockRetardCyl3 "Per-cylinder knock retard";
-CM_ SG_ 1061 LambdaTrimRaw "RAW - zero point and sign not established";
-CM_ SG_ 1061 MaxRetardRaw "RAW - CPU2's maximum retard";
+CM_ SG_ 1061 KnockRetardCyl1 "Learned knock value, low RPM band (not a cylinder). HIGHER means less retard; default 18.05";
+CM_ SG_ 1061 KnockRetardCyl2 "Learned knock value, mid RPM band (not a cylinder). HIGHER means less retard; default 18.05";
+CM_ SG_ 1061 KnockRetardCyl3 "Learned knock value, high RPM band (not a cylinder). HIGHER means less retard; default 18.05";
+CM_ SG_ 1061 LambdaTrimRaw "Fuel trim from CPU2, RAW. 128 is neutral, higher adds fuel";
+CM_ SG_ 1061 MaxRetardRaw "CPU2's map limit on knock retard, RAW. 0.117 deg per count";
 CM_ BO_ 1059 "Period 500 ms.";
 CM_ SG_ 1059 NvTrimPimRaw "Learned MAP trim, RAW";
 CM_ SG_ 1059 NvTrimO2Raw "Learned O2 trim, RAW";
@@ -206,7 +206,7 @@ CM_ SG_ 1062 CpuIndex "Which Denso CPU this board is attached to";
 CM_ SG_ 1062 TxDropped "Frames dropped, saturating. Non-zero means the bus is unhappy";
 CM_ SG_ 1062 BusOffRecoveries "Bus-off recoveries, saturating";
 CM_ BO_ 1063 "Period 50 ms.";
-CM_ SG_ 1063 KnockRetard "Knock retard: CPU1's integrator var_knock_retard, read live from RAM 0x01B3";
+CM_ SG_ 1063 KnockRetard "Knock retard actually applied: CPU1's dmatx_knock_retard_applied, read live from RAM 0x0216. Zero at rest";
 
 VAL_ 1026 PwLoopMode 0 "OpenLoop" 200 "ClosedLoop" ;
 VAL_ 1058 PwLoopMode 0 "OpenLoop" 200 "ClosedLoop" ;

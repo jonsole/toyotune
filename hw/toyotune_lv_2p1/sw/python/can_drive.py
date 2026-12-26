@@ -87,7 +87,7 @@ def sweep(t, cycle_s, fault):
         "Battery": 13.9,
         "InjDuty": x * 85.0,
         "IgnRetardSum": 0.0,    # Medium2: the retard sum, not knock alone
-        "KnockRetard": 0.0,     # Live: the knock integrator itself
+        "KnockRetard": 0.0,     # Live: the knock retard being applied
         "ErrorFlags1": 0x04 if fault else 0,
     }
 

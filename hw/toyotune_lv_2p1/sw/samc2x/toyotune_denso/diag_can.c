@@ -85,19 +85,31 @@ static uint16_t DiagCan_WriteValue;
  *
  * The knock retard on the inter-CPU link (dmatx_knock_retard, 0x21B) is not
  * knock retard. It is the SUM CPU1 subtracts from its spark ceiling: overrun
- * advance, plus the knock command, plus a fixed 26 counts outside test mode,
- * plus the rev/speed limiter ramp - see calc_4ms_corrections at EEBD-EEDB. The
- * knock integrator itself, var_knock_retard, never crosses the link, so it is
- * read directly.
+ * retard, plus the knock command, plus the rev/speed limiter ramp (and 26
+ * counts more if CPU2 sends a nonzero diag mode, which its ROM never does) -
+ * see calc_4ms_corrections at EEBD-EEDB.
  *
- * 0x01B3 is var_knock_retard in D151803-9651 - and in the DIAG16 image this
- * board serves, where it is var_knock_unk_1B3, read by the identical
- * instruction FA 01 B3 at F56D in both. Any other ROM, or CPU2, has something
- * else there, hence DiagCan_LiveEnabled().
+ * The knock term of that sum is dmatx_knock_retard_applied, 0x0216:
+ *
+ *     max(0, max_retard - (learned - var_knock_retard))
+ *
+ * which is what knock control is really taking off the timing. This used to
+ * read the integrator var_knock_retard (0x01B3) instead, but that rests at
+ * 0x1A with no knock and so showed 3 degrees at idle. The applied value is
+ * zero there. It is not a pure knock detector: under boost the map's maximum
+ * can exceed the learned allowance, and the ECU then retards by up to 2
+ * degrees at the default learned value without having heard any knock.
+ *
+ * 0x0216 does cross the link too, but the sniffed block has no staleness check
+ * and this read does: LIVE goes silent when the reads stop.
+ *
+ * The DIAG16 image this board serves writes it with B2 02 16 at F641, the same
+ * as D151803-9651. Any other ROM, or CPU2, has something else there, hence
+ * DiagCan_LiveEnabled().
  *
  * Every diag read is 16 bits, so the byte asked for arrives in the high half
  * with its neighbour in the low half. */
-#define DIAG_CAN_LIVE_KNOCK_ADDRESS	(0x01B3)
+#define DIAG_CAN_LIVE_KNOCK_ADDRESS	(0x0216)
 #define DIAG_CAN_LIVE_PERIOD_MS		(50)
 
 static Diag_ReadEntry_t DiagCan_LiveKnock;

@@ -48,18 +48,18 @@ FRAMES = [
     ]),
     (2, "Medium2", 8, 100, [
         ("InjDuty",    0, 16, U, 0.01, 0, 200, "%", "Injector duty, derived from InjPw and Rpm"),
-        ("IgnRetardSum", 2, 16, S, 0.01, 0, 130, "deg", "NOT knock alone: the sum CPU1 subtracts from its spark ceiling - overrun advance + knock command + 13 deg outside test mode + limiter ramp. Knock is Live.KnockRetard"),
-        ("IgnTimingRaw", 4, 8, U,   1, 0, 255, "", "Ignition timing, RAW - scaling ambiguous, see PLAN.md 3.6b"),
-        ("IscvDutyRaw", 5, 8, U,    1, 0, 255, "", "Idle valve duty, RAW - transfer function not established"),
+        ("IgnRetardSum", 2, 16, S, 0.01, 0, 30, "deg", "NOT knock alone: the sum CPU1 subtracts from its spark ceiling - overrun retard + knock command + limiter ramp. Knock is Live.KnockRetard"),
+        ("IgnTimingRaw", 4, 8, U,   1, 0, 255, "", "Main ignition map advance before corrections, RAW. deg BTDC = raw * 0.234 - 5"),
+        ("IscvDutyRaw", 5, 8, U,    1, 0, 255, "", "Idle valve duty, RAW, 0.4 % per count. Only updated while TE2 is grounded, otherwise holds its last value"),
         ("LambdaRaw",  6, 8, U,     1, 0, 255, "", "Narrowband O2 ADC, RAW - not a wideband reading"),
         ("PwLoopMode", 7, 8, U,     1, 0, 255, "", "0 open loop, 200 closed loop"),
     ]),
     (5, "Medium3", 8, 100, [
-        ("KnockRetardCyl1", 0, 16, S, 0.01, 0, 30, "deg", "Per-cylinder knock retard"),
-        ("KnockRetardCyl2", 2, 16, S, 0.01, 0, 30, "deg", "Per-cylinder knock retard"),
-        ("KnockRetardCyl3", 4, 16, S, 0.01, 0, 30, "deg", "Per-cylinder knock retard"),
-        ("LambdaTrimRaw",   6,  8, U,    1, 0, 255, "", "RAW - zero point and sign not established"),
-        ("MaxRetardRaw",    7,  8, U,    1, 0, 255, "", "RAW - CPU2's maximum retard"),
+        ("KnockRetardCyl1", 0, 16, S, 0.01, 0, 30, "deg", "Learned knock value, low RPM band (not a cylinder). HIGHER means less retard; default 18.05"),
+        ("KnockRetardCyl2", 2, 16, S, 0.01, 0, 30, "deg", "Learned knock value, mid RPM band (not a cylinder). HIGHER means less retard; default 18.05"),
+        ("KnockRetardCyl3", 4, 16, S, 0.01, 0, 30, "deg", "Learned knock value, high RPM band (not a cylinder). HIGHER means less retard; default 18.05"),
+        ("LambdaTrimRaw",   6,  8, U,    1, 0, 255, "", "Fuel trim from CPU2, RAW. 128 is neutral, higher adds fuel"),
+        ("MaxRetardRaw",    7,  8, U,    1, 0, 255, "", "CPU2's map limit on knock retard, RAW. 0.117 deg per count"),
     ]),
     (3, "Slow", 8, 500, [
         ("NvTrimPimRaw", 0, 8, U, 1, 0, 255, "", "Learned MAP trim, RAW"),
@@ -93,7 +93,7 @@ FRAMES = [
     # the inter-CPU link. Not sent at all once the reads stop, so silence here
     # means stale, never a repeated old value. CPU1 MR2 builds only.
     (7, "Live", 8, 50, [
-        ("KnockRetard", 0, 16, S, 0.01, 0, 30, "deg", "Knock retard: CPU1's integrator var_knock_retard, read live from RAM 0x01B3"),
+        ("KnockRetard", 0, 16, S, 0.01, 0, 30, "deg", "Knock retard actually applied: CPU1's dmatx_knock_retard_applied, read live from RAM 0x0216. Zero at rest"),
     ]),
 ]
 

@@ -24,7 +24,8 @@ void DiagCan_Init(void);
    byte - a frozen, plausible reading is the worst way for a gauge to fail. */
 typedef struct
 {
-	volatile uint8_t KnockRetard;	/* CPU1 var_knock_retard, ~0.5 deg per count */
+	volatile uint8_t KnockRetard;	/* CPU1 dmatx_knock_retard_applied, 30/256 deg
+									   per count: what knock control is taking off */
 	volatile uint32_t Reads;
 } DiagCan_Live_t;
 

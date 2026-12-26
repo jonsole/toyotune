@@ -68,7 +68,7 @@ static const TelemetrySignal_t TelemetrySignals[] =
 	{ TELEMETRY_OFFSET_INFO, 4, 2, false, SIGNAL_TX_DROPPED },
 	{ TELEMETRY_OFFSET_INFO, 6, 2, false, SIGNAL_BUS_OFF_RECOVERIES },
 
-	/* CPU1's knock integrator, read from its RAM by the board. */
+	/* The knock retard CPU1 is applying, read from its RAM by the board. */
 	{ TELEMETRY_OFFSET_LIVE, 0, 2, true,  SIGNAL_KNOCK_RETARD }
 };
 

@@ -28,23 +28,23 @@ DBC = os.path.join(ROOT, "toyotune.dbc")
 EXE = os.path.join(HERE, "build", "can_telemetry" + (".exe" if os.name == "nt" else ""))
 
 # The fixture the C test builds: 3000 rpm, atmospheric, 4ms injector, 82 C
-# coolant, 14.6 V, 10 degrees of knock retard.  Tolerances are the conversion
+# coolant, 14.6 V, 20 counts (2.34 degrees) of retard sum.  Tolerances are the conversion
 # error, not slack.
 EXPECTED = {
     0x400: [("Rpm", 3000, 0), ("TpsRaw", 0x1234, 0),
             ("Map", 101.3, 0.6), ("InjPw", 4000, 0)],
     0x401: [("Ect", 81.79, 0.1), ("Tha", 20.70, 0.1),
             ("Tham", 20.70, 0.1), ("Battery", 14.61, 0.05)],
-    0x402: [("InjDuty", 10.0, 0.05), ("IgnRetardSum", 10.0, 0.01),
+    0x402: [("InjDuty", 10.0, 0.05), ("IgnRetardSum", 2.34, 0.01),
             ("IgnTimingRaw", 0x5A, 0), ("IscvDutyRaw", 0x40, 0),
             ("LambdaRaw", 0x77, 0), ("PwLoopMode", 0xC8, 0)],
-    0x405: [("KnockRetardCyl1", 1.0, 0.01), ("KnockRetardCyl2", 2.0, 0.01),
-            ("KnockRetardCyl3", 3.0, 0.01),
+    0x405: [("KnockRetardCyl1", 0.23, 0.01), ("KnockRetardCyl2", 0.47, 0.01),
+            ("KnockRetardCyl3", 0.70, 0.01),
             ("LambdaTrimRaw", 0x33, 0), ("MaxRetardRaw", 0x44, 0)],
     0x403: [("ErrorFlags1", 0xA5, 0), ("LimiterFlags", 0x5A, 0)],
     # Distinct from 0x402's sum on purpose, so a decoder that picked up the
     # wrong one would fail here rather than read plausibly.
-    0x407: [("KnockRetard", 6.5, 0.01)],
+    0x407: [("KnockRetard", 1.52, 0.01)],
     0x406: [("ProtocolVersion", None, 0), ("CpuIndex", 1, 0),
             ("TxDropped", 7, 0), ("BusOffRecoveries", 3, 0)],
 }

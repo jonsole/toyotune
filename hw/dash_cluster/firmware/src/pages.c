@@ -272,7 +272,7 @@ static const FaceElement_t ClockDigital[] =
  * something is wrong with the sensor or the bench.
  *
  * The retard scale runs to 12 degrees. The ECU can report far more - the byte
- * is about half a degree per count, so 255 counts is 127 degrees - but
+ * is 30/256 of a degree per count, so 255 counts is 30 degrees - but
  * anything past about twelve means the reading is wrong rather than the
  * engine is in trouble, and a scale sized for it would leave real retard
  * unreadable at the bottom of the dial.
@@ -280,8 +280,8 @@ static const FaceElement_t ClockDigital[] =
 static const char *const RetardTicks[] =
 	{ "0", "2", "4", "6", "8", "10", "12", NULL };
 
-/* One decimal: the ECU moves in half degrees, so whole degrees would hide
-   every other step and hundredths would never settle. */
+/* One decimal: the ECU moves in steps of about 0.12 degrees, so one decimal
+   shows nearly every step and hundredths would never settle. */
 static const char *Pages_FormatRetard(int32_t Value, char *Out, uint32_t OutSize)
 {
 	(void)snprintf(Out, OutSize, "%ld.%ld",

@@ -178,7 +178,7 @@ static const CanTelemetry_Frame_t CanTelemetry_Frames[CAN_FRAME_COUNT] =
 	[CAN_FRAME_MEDIUM1] = { TOYOTUNE_CAN_ID_MEDIUM1, CAN_PERIOD_MEDIUM, 8 },
 	/* Fuelling and ignition trim. */
 	[CAN_FRAME_MEDIUM2] = { TOYOTUNE_CAN_ID_MEDIUM2, CAN_PERIOD_MEDIUM, 8 },
-	/* Per-cylinder knock. New: widening the retard signals to engineering
+	/* Learned knock values. New: widening the retard signals to engineering
 	   units pushed them out of MEDIUM2, which was already full at 8 bytes. */
 	[CAN_FRAME_MEDIUM3] = { TOYOTUNE_CAN_ID_MEDIUM3, CAN_PERIOD_MEDIUM, 8 },
 	/* Learned trims, flags and fault state: changes are rare and sticky. */
@@ -229,12 +229,15 @@ static const CanTelemetry_Signal_t CanTelemetry_Signals[] =
 	   transfer functions is established. */
 	{ CAN_FRAME_MEDIUM2, 2, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, IgnRetardSum), CAN_XFORM_RETARD },
 	{ CAN_FRAME_MEDIUM2, 4, CAN_SRC_CPU2_TO_CPU1, offsetof(ECU_DmaData2_t, IgnTiming),   CAN_XFORM_COPY8 },
-	{ CAN_FRAME_MEDIUM2, 5, CAN_SRC_CPU2_TO_CPU1, offsetof(ECU_DmaData2_t, IscvDuty),    CAN_XFORM_COPY8 },
+	/* The only idle valve duty on either link, and the ECU refreshes it only
+	   while TE2 is grounded - see ecu.h. */
+	{ CAN_FRAME_MEDIUM2, 5, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, ObdIscv),     CAN_XFORM_COPY8 },
 	{ CAN_FRAME_MEDIUM2, 6, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, AdcLambda),   CAN_XFORM_COPY8 },
 	{ CAN_FRAME_MEDIUM2, 7, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, PwLoopMode),  CAN_XFORM_COPY8 },
 
-	/* Medium 3 - per-cylinder knock retard, scaled to degrees.
-	   KnockRetardCpu2 has no seat here; the RAW frame still has it. */
+	/* Medium 3 - learned knock value per RPM band, scaled to degrees. The
+	   signal names say Cyl, but the ECU indexes these by engine speed, and a
+	   higher value means less retard. */
 	{ CAN_FRAME_MEDIUM3, 0, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 0, CAN_XFORM_RETARD },
 	{ CAN_FRAME_MEDIUM3, 2, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 1, CAN_XFORM_RETARD },
 	{ CAN_FRAME_MEDIUM3, 4, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, KnockRetardInfo) + 2, CAN_XFORM_RETARD },
@@ -252,10 +255,9 @@ static const CanTelemetry_Signal_t CanTelemetry_Signals[] =
 	{ CAN_FRAME_SLOW, 6, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, Flags1),      CAN_XFORM_COPY8 },
 	{ CAN_FRAME_SLOW, 7, CAN_SRC_CPU1_TO_CPU2, offsetof(ECU_DmaData1_t, LimiterFlags), CAN_XFORM_COPY8 },
 
-	/* Live - read out of the ECU's RAM, not off the link. The knock
-	   integrator, which is what "knock retard" actually means; MEDIUM2's
-	   IgnRetardSum is the sum CPU1 subtracts from its spark ceiling, of which
-	   knock is one term of four. */
+	/* Live - read out of the ECU's RAM, not off the link. The retard knock
+	   control is actually applying; MEDIUM2's IgnRetardSum is the sum CPU1
+	   subtracts from its spark ceiling, of which this is one term. */
 	{ CAN_FRAME_LIVE, 0, CAN_SRC_LIVE, offsetof(DiagCan_LiveBlock_t, KnockRetard), CAN_XFORM_RETARD }
 };
 

@@ -61,21 +61,27 @@ typedef struct
 	uint8_t NvTrimO2;			/* 0x210 */
 	uint8_t LambdaState;		/* 0x211 */
 	uint8_t AdcLambda;			/* 0x212 */
-	uint8_t KnockRetardInfo[3];	/* 0x213  per-cylinder, ~0.5 deg per count */
-	uint8_t IgnCorrCpu2;		/* 0x216 */
+	uint8_t KnockRetardInfo[3];	/* 0x213  learned value per RPM band (not per
+							   cylinder); higher = LESS retard. Default 0x9A.
+							   30/256 deg per count */
+	uint8_t IgnCorrCpu2;		/* 0x216  knock retard actually applied, 30/256
+							   deg per count; one term of IgnRetardSum. LIVE
+							   sends it - diag_can.c reads it directly */
 	uint8_t ObdInj;				/* 0x217 */
 	uint8_t IgnObd;				/* 0x218 */
-	uint8_t ObdIscv;			/* 0x219 */
+	uint8_t ObdIscv;			/* 0x219  idle valve on-time / 4, so 250 is 100%.
+							   ONLY updated while TE2 is grounded (diagnostic
+							   datastream on); otherwise it holds its last value */
 	uint8_t ObdO2Sensor;		/* 0x21A  the ST205 disassembly used to call this
 							   fuel trim; that annotation was wrong */
 	uint8_t IgnRetardSum;		/* 0x21B  NOT knock retard, though it used to be
 							   named so: the sum CPU1 subtracts from its spark
-							   ceiling in iv6_ne_process - overrun advance, the
-							   knock command, +26 counts outside test mode, and
-							   the limiter ramp (calc_4ms_corrections EEBD-EEDB).
-							   Knock alone is var_knock_retard at CPU1 0x01B3,
-							   which never crosses this link - diag_can.c reads
-							   it directly. ~0.5 deg per count. */
+							   ceiling in iv6_ne_process - overrun retard, the
+							   knock command and the limiter ramp, +26 counts if
+							   CPU2's diag mode is nonzero, which it never is
+							   (calc_4ms_corrections EEBD-EEDB).
+							   Knock alone is 0x216, above.
+							   30/256 deg per count. */
 	uint8_t PwLoopMode;			/* 0x21C  0 open loop, 0xC8 closed loop */
 	uint8_t TpsDelta;			/* 0x21D */
 	uint8_t ErrorFlags1;		/* 0x21E */
@@ -108,21 +114,28 @@ typedef struct
 	uint8_t IdleEnrich;			/* 0x236 */
 	uint8_t FuelEnrich;			/* 0x237 */
 	uint8_t Unknown238;			/* 0x238  unnamed in the disassembly too */
-	uint8_t FuelIgnCorr;		/* 0x239 */
-	uint8_t KnockRetardCpu2;	/* 0x23A */
-	uint8_t MaxRetard;			/* 0x23B  = CPU2's dmatx_max_retard_161 */
-	uint8_t LambdaTrim;			/* 0x23C */
-	uint8_t IgnTiming;			/* 0x23D */
-	uint8_t IgnTimingFallback1;	/* 0x23E */
-	uint8_t IgnTimingFallback2;	/* 0x23F */
-	uint8_t IgnTimingUnknown;	/* 0x240 */
+	/* From here down the names used to sit one byte late, because they were
+	   carried across with a CPU2 -> CPU1 offset of 0xDA instead of 0xD9. The
+	   addresses are now pinned by TestDmaLayout() in test_can_telemetry.c. */
+	uint8_t KnockUnknown239;	/* 0x239 */
+	uint8_t MaxRetard;			/* 0x23A  = CPU2's dmatx_max_retard_161, the map's
+							   ceiling on knock retard. 30/256 deg per count */
+	uint8_t LambdaTrim;			/* 0x23B  0x80 is neutral, higher adds fuel */
+	uint8_t IgnTiming;			/* 0x23C  main map advance before corrections;
+							   deg BTDC = raw * 60/256 - 5 */
+	uint8_t FuelTransientRpm1;	/* 0x23D */
+	uint8_t FuelTransientRpm2;	/* 0x23E */
+	uint8_t FuelTransientUnknown23F;	/* 0x23F */
+	uint8_t FuelTransientUnknown240;	/* 0x240 */
 	uint8_t Unknown241;			/* 0x241 */
-	uint8_t IscvDuty;			/* 0x242 */
-	uint8_t Status1;			/* 0x243 */
-	uint8_t Unknown244;			/* 0x244 */
-	uint8_t Status2;			/* 0x245 */
-	uint8_t IgnAdvanceHi;		/* 0x246 */
-	uint8_t IgnAdvanceLo;		/* 0x247 */
+	uint8_t Status1;			/* 0x242  packed bits; used to be called IscvDuty.
+							   There is no idle valve duty in this block - see
+							   ObdIscv in the other one */
+	uint8_t DiagMode;			/* 0x243 */
+	uint8_t Status2;			/* 0x244  packed bits */
+	uint8_t IgnAdvanceHi;		/* 0x245  constant, for the self test */
+	uint8_t IgnCylAdvanceHi;	/* 0x246  extra advance, last cylinder */
+	uint8_t IgnCylAdvanceLo;	/* 0x247  extra advance, the other three */
 } ECU_DmaData2_t;
 
 /* These two structs are wire layouts: they must match the ECU's DMA blocks
