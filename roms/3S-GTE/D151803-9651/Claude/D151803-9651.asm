@@ -230,7 +230,7 @@ var_flags_40:			.block 1			; DATA XREF: divide_d_by_x+CD↓o
 								;   0x40-0x300), since their own state
 								;   variables would otherwise be garbage.
 								; 40.1 - "Startup injection pulse done"
-								;   lock - see injector_cold_start's own
+								;   lock - see injector_prime_warm's own
 								;   header for the full mechanism (paired
 								;   with var_flags_42.4). Also read at
 								;   loc_FA66 to help select the ADC
@@ -344,25 +344,21 @@ var_schedule_flag_41:		.block 1			; DATA XREF: divide_d_by_x+F5↓r
 								;   chunk @ D1DD, part 2 - see that
 								;   header, via `tbs`): same self-
 								;   re-arming shape as bit1.
-								; 41.3 - Gates update_ign_timing_blend (ignition timing
-								;   blend) via `tbs` - see that function's
-								;   own header for the corrected,
+								; 41.3 - Gates update_fuel_transient (transient fuel)
+								;   via `tbs`. Cleared in iv6_ne_process, so it runs
+								;   once per crank revolution - see that function's
+								;   own header for the
 								;   self-re-arming mechanism.
-								; 41.4 - Cleared by iv6_4ms_process's 32ms
+								; 41.4 - Cleared by iv6_4ms_process's 16ms
 								;   sub-slot (alongside bit5); no tester
 								;   found in this file - possibly read by
 								;   CPU2, or vestigial.
-								; 41.5 - Cleared by iv6_4ms_process's 32ms
-								;   sub-slot; also SET at loc_D04F as a
-								;   side effect of a lambda-integrator
-								;   reset (var_lambda_integrator forced to
-								;   0x8000) - unrelated to the scheduling
-								;   role, a coincidental bit reuse (same
-								;   pattern as var_diag_errors_5.0). No
-								;   `tbs`/`tbbs`/`tbbc` tester found for
-								;   this bit either, so this one may
-								;   genuinely be inert for scheduling
-								;   purposes despite the "unlock" comment.
+								; 41.5 - Cleared by iv6_4ms_process's 16ms
+								;   sub-slot; tested via `tbs` at loc_D020, so it
+								;   paces the short-term fuel trim's ramp. Also SET
+								;   at loc_D04F, alongside the reset of
+								;   var_lambda_integrator to 0x8000, which holds the
+								;   ramp off until the next 16ms clear.
 								; 41.6 - "Already ran this period's
 								;   background calculations" lock at
 								;   loc_D1DD (divide_d_by_x chunk @ D1DD,
@@ -388,7 +384,7 @@ var_flags_42:			.block 1			; DATA XREF: divide_d_by_x:loc_C718↓r
 								; 42.2 - Cleared in 4ms	watchdog interrupt to schedule 4ms background code
 								; 42.3 - Cleared in NE interrupt to schedule NE	triggered background code.
 								; 42.4 - Private one-shot self-lock for
-								;   injector_cold_start, via `tbs`+`bne`:
+								;   injector_prime_warm, via `tbs`+`bne`:
 								;   only the first NE-pulse call after a
 								;   reset falls through (and self-arms the
 								;   lock); every later call this power
@@ -514,7 +510,7 @@ var_flags_44:			.block 1			; DATA XREF: divide_d_by_x+3C5↓r
 								;   clearing it - possibly consumed as a
 								;   scratch/fractional byte rather than a
 								;   flag there; (2) a saturation corner in
-								;   adc_handler_o2_heater's duty-cycle
+								;   adc_handler_o2_signal's duty-cycle
 								;   ramp sets it. Also cleared as a side
 								;   effect of the lambda-integrator reset
 								;   at loc_D04F (same coincidental-reuse
@@ -522,15 +518,15 @@ var_flags_44:			.block 1			; DATA XREF: divide_d_by_x+3C5↓r
 								;   var_schedule_flag_41.5). Purpose not
 								;   established - may be CPU2-read only.
 								; 44.5 - Dual, unrelated roles (coincidental
-								;   bit reuse): (1) in update_ign_timing_blend's ignition-
-								;   timing/knock blend, selects its init/
+								;   bit reuse): (1) in update_fuel_transient's
+								;   transient fuel sum, selects its init/
 								;   reset path (CLEAR) vs normal per-tick
 								;   path (SET). Note the polarity: earlier
 								;   comments here had it inverted. `tbbs`
 								;   branches if SET, and all three gates in
 								;   that function agree - bit5 set takes the
 								;   running path, skips the ECT seed, and
-								;   enables decay_ign_ect_term's decay - see that function's own
+								;   enables decay_fuel_transient_ect_term's decay - see that function's own
 								;   header for the full writeup; (2) in
 								;   iv6_ne_process's bg_ne_process_F2D2/
 								;   F29D/F365 area (~F2D0-F370), selects
@@ -576,57 +572,40 @@ var_flags_44:			.block 1			; DATA XREF: divide_d_by_x+3C5↓r
 								;   to rule this out for certain.
 var_ignition_flags:		.block 1			; DATA XREF: divide_d_by_x+44E↓r
 								; iv6_ne_process+52↓r ...
-								; Ignition coil dwell/fire scheduling state
-								; machine (see ignition_schedule_on/off,
-								; ignition_set_on_time, int_vector_9_
-								; ignition, iv6_ne_process's per-NE-
-								; position handler). All bits below except
-								; 45.6/45.7 are part of this one state
-								; machine - see the inline comments at
-								; each call site for the exact sequencing.
+								; Ignition coil charge/spark scheduling state
+								; machine (see ignition_schedule_charge/_spark,
+								; ignition_arm_spark, int_vector_9_ignition, and
+								; iv6_ne_process's per-NE-position handler).
+								; DOUT.0 HIGH = coil charging; the falling edge is
+								; the spark. All bits below except 45.6/45.7 are
+								; part of this one state machine.
 								;
-								; 45.0 - "Fire event scheduled"/"on-time
-								;   scheduled" flag: set once
-								;   ignition_update_off_time commits a
-								;   coil-on time, cleared when the coil
-								;   fire event actually completes
-								;   (int_vector_9_ignition) or when a
-								;   reschedule is needed (bg_ne_process_
-								;   F0DE/F0DF).
-								; 45.1 - "On-time scheduled" flag,
-								;   specifically for the fixed-dwell path:
-								;   set when ignition_schedule_on defers
-								;   arming CPR0 (sequence not yet active),
-								;   cleared once ignition_set_on_time
-								;   consumes it.
-								; 45.2 - Limp/fault mode flag: forced set
-								;   at reset (safe/default timing) and on
-								;   the starter-running/fault path in
-								;   int_vector_9_ignition; cleared on
-								;   normal-operation entry. Selects fixed
-								;   0-degree timing vs the normal NE-
-								;   position timing table in
-								;   bg_ne_process_F0DF.
-								; 45.3 - "Sequence active" / prior-state
-								;   transition tracker for
-								;   ignition_schedule_on and the limp-mode
-								;   entry path (int_vector_9_ignition):
-								;   when set, ignition_schedule_on arms
-								;   CPR0 immediately instead of pending;
-								;   cleared as part of the limp-mode
-								;   transition, which also arms bit4.
-								; 45.4 - "Fixed dwell active" flag:
-								;   set on the limp-mode transition
-								;   (alongside clearing bit3), cleared at
-								;   NE position 3 and at loc_F121; gates
-								;   bg_ne_process_F0E9's fixed-dwell skip.
-								; 45.5 - "Pending on-time" flag: set when
-								;   ignition_schedule_on can't arm CPR0
-								;   immediately, or when the fixed-dwell
-								;   emergency path schedules one; cleared
-								;   at NE position 1 and once the pending
-								;   on-time is consumed
-								;   (ignition_off/loc_F770 area).
+								; 45.0 - Start of charging is scheduled: set at
+								;   position 1/3 once the charge start has been
+								;   computed, cleared by int_vector_9_ignition when
+								;   charging actually starts. While set, position 4
+								;   may move the charge start (loc F0C9).
+								; 45.1 - The 65ms fallback spark is armed: set by
+								;   ignition_fallback_spark when charging started
+								;   with no spark time known yet, cleared by
+								;   ignition_arm_spark when a real one replaces it.
+								; 45.2 - Cranking / very low RPM / no crank pulses:
+								;   the coil is switched directly from NE pulses
+								;   (charge at position 5, spark at position 0,
+								;   about 5 deg BTDC) instead of being timed through
+								;   CPR0. Forced set at reset.
+								; 45.3 - Coil is charging: set when charging starts,
+								;   cleared when the spark fires.
+								;   ignition_schedule_spark arms CPR0 at once when
+								;   it is set, and otherwise leaves the time pending
+								;   in bit 5.
+								; 45.4 - Holds off the direct NE-pulse switching of
+								;   bit 2 after a changeover from timed mode; cleared
+								;   at NE position 3 and at loc_F121.
+								; 45.5 - Spark time is known but charging has not
+								;   started: set by ignition_schedule_spark, cleared
+								;   at NE position 1 and when int_vector_9_ignition
+								;   uses it to arm the spark.
 								; 45.6 - Single-writer flag, set/cleared
 								;   only in divide_d_by_x's early startup
 								;   dispatch (loc_C9E0 area) once
@@ -649,23 +628,20 @@ var_flags_46:			.block 1			; DATA XREF: divide_d_by_x+203↓r
 								; 46.2 - Cleared when throttle open, set when closed for certain period
 								; 46.3 - Some TPS flag
 								; 46.4 - Set if	diagnostic error code
-								; 46.5 - Knock sensor error
+								; 46.5 - Knock sensor / knock MCU error
 								; 46.6 - ISCV in fixed/override opening mode (not yet
 								;   closed-loop); see divide_d_by_x chunks C9DA/D3A5
-								; 46.7 - Set on	sub-CPU	error
+								; 46.7 - Set when CPU2's heartbeat has failed (link lost)
 								;
 var_flags_47:			.block 1			; DATA XREF: update_tps_closed_ref+3↓r
 								; calc_dmatx_pim+1B↓r	...
-								; 47.0 - "PIM NV-trim write eligible"
-								;   one-shot in adc_handler_pim: set
-								;   (loc_FC13-ish, after 47.2 above) once
-								;   a large-and-sustained PIM delta is
-								;   detected (bit2 set AND var_cnt_C7 has
-								;   reached 0xFF); tested (`tbbc`, skip if
-								;   clear) to gate the clamp_rB +
-								;   write_rB_nv_ram call that updates
-								;   var_nv_trim_unk_98, then cleared
-								;   immediately after that write commits.
+								; 47.0 - Barometric learn pending, one-shot in
+								;   adc_handler_pim: set when the starter engages
+								;   after the crank has been still long enough for
+								;   var_cnt_C7 to saturate (~2s) and the manifold
+								;   pressure has stayed within 1 count of
+								;   var_pim_baseline. Tested to gate the write of
+								;   that baseline to var_nv_baro, then cleared.
 								; 47.1 - Sampling-window latch in
 								;   adc_handler_pim (loc_FBE0): `tbbs`
 								;   skips the mPIM averaging/smoothing
@@ -674,22 +650,16 @@ var_flags_47:			.block 1			; DATA XREF: update_tps_closed_ref+3↓r
 								;   last run); set right after entering
 								;   that averaging block, so it only
 								;   executes once per window.
-								; 47.2 - "Large PIM delta" flag in
-								;   adc_handler_pim: set when the
-								;   smoothed-vs-raw PIM delta magnitude
-								;   exceeds 1 (or via the alternate STA-
-								;   gated branch), tested (`tbbs`) to skip
-								;   straight past the fine-grained
-								;   averaging step once flagged.
-								; 47.3 - ISC relay/CPU2-command mismatch
-								;   flag in iv6_4ms_process's ISC relay
-								;   health check (loc_F7E4/F7FD area - see
-								;   the inline comments there): set on the
-								;   first tick CPU2's commanded ISC duty
-								;   disagrees with DOUT.3, cleared on
-								;   recovery or once the mismatch streak
-								;   trips var_iscv_error_cnt's threshold
-								;   and cuts the relay.
+								; 47.2 - Barometric learning finished for this
+								;   power cycle: set when the smoothed pressure has
+								;   moved more than 1 count from the baseline, or
+								;   when the starter engages (whether or not the
+								;   learn condition of 47.0 was met).
+								; 47.3 - Last level seen of CPU2's heartbeat
+								;   (dmarx_status1_242 bit 2), kept by
+								;   iv6_4ms_process (loc_F7E4/F7FD area). A change
+								;   of level is a beat; 22 ticks (88ms) without one
+								;   counts as a miss in var_cpu2_link_missed.
 								; 47.4 - "Throttle-closed averaging
 								;   computed" latch for update_tps_closed_ref's IIR-
 								;   style smoothing of var_tps_closed_ref (a TPS-
@@ -747,7 +717,7 @@ var_diag_errors_5:		.block 1			; DATA XREF: negate_rD_if_marked↓r
 								;   writeup on those functions' own header
 								;   above (confirmed reused at
 								;   ramp_limit_inj_pw's loc_DBB5,
-								;   update_ign_timing_blend, and calc_iscv's threshold
+								;   update_fuel_transient, and calc_iscv's threshold
 								;   check). Only genuinely knock-sensor-
 								;   related at actual knock-subsystem call
 								;   sites (e.g. knock_mcu_update).
@@ -765,7 +735,7 @@ var_diag_errors_5:		.block 1			; DATA XREF: negate_rD_if_marked↓r
 								;   logical state or a coincidental reuse.
 								; 48.2 - "PIM-trim result clamped to zero"
 								;   flag: set when a PIM-trim-derived
-								;   delta (var_nv_trim_unk_98 combined
+								;   delta (var_nv_baro combined
 								;   with dmatx_pim) underflows below 0 and
 								;   gets clamped, cleared otherwise
 								;   (loc_E67D-E688). Tested at
@@ -777,10 +747,10 @@ var_diag_errors_5:		.block 1			; DATA XREF: negate_rD_if_marked↓r
 								; 48.6 - No write or test site found
 								;   anywhere in this file - genuinely
 								;   unused/dead bit, not just undocumented.
-								; 48.7 - Set when a persistent-knock
-								;   condition (count >= 3, knock_mcu_update
-								;   area) also has a G1/G2 sync error
-								;   present (loc_F4C7/F573); gates a
+								; 48.7 - Set when a persistent knock-sensor
+								;   fault (count >= 3, knock_mcu_update
+								;   area) is seen while knock control is
+								;   active (loc_F4C7/F573); gates a
 								;   further knock-error-escalation path
 								;   near loc_F54B-F57C alongside
 								;   var_flags_46.5. Cleared once that
@@ -868,24 +838,20 @@ var_error_flags2:		.block 1			; DATA XREF: clear_nv_ram+D↓w
 								;   made the misreading easy; corrected
 								;   against bin/TASM8x.TAB and the doc's own
 								;   opcode matrix.
-								;   Note also that dmarx_status1_242 is not
-								;   obviously an ISC duty: on CPU2 it is
-								;   written exactly once, from an RPM-indexed
-								;   table lookup sitting among the ignition
-								;   timing fallback lookups in calc_params.
-								;   Treat the name as unconfirmed.
+								;   dmarx_status1_242 is CPU2's packed status
+								;   byte, not an ISC duty - see its declaration.
 								; 4C.3 - TRAC TPS error
 								; 4C.4 - THAM sensor error
-								; 4C.5 - O2 sensor heater error
+								; 4C.5 - O2 sensor signal error (never leaves mid-band)
 								; 4C.6 - Lambda/O2 sensor "stuck" error:
 								;   set when var_adc_lambda has read
-								;   persistently rich (positive) for
-								;   var_cnt_lambda_stuck >= 0x5A (90 ticks) under
+								;   persistently LEAN (positive) for
+								;   var_cnt_lambda_stuck >= 0x5A (90 s) under
 								;   qualifying ECT/nv_diag_errors_1
 								;   conditions (~loc_DEC1-DEF7) - also
 								;   raises var_diag_errors_4.6 and
 								;   var_diag_errors_5.3 alongside it;
-								;   cleared once var_adc_lambda reads lean
+								;   cleared once var_adc_lambda reads rich
 								;   (negative) again.
 								; 4C.7 - Mirrors BIT 3 of dmarx_status1_242
 								;   (update_diag_obd), the companion to
@@ -990,7 +956,7 @@ var_flags_4E:			.block 1			; DATA XREF: divide_d_by_x+456↓w
 								;   divide_d_by_x's fuel-enrich-adjacent
 								;   code (loc_CE8A/CECD), independent
 								;   scratch use in calc_iscv (loc_D908/
-								;   D929), and calc_ign_timing_min's own
+								;   D929), and calc_ign_transient_limit's own
 								;   entry gate (`tbbc`, loc_EB37/EB66) -
 								;   that function is still on the
 								;   "renamed but not commented" pending
@@ -1025,15 +991,15 @@ var_flags_4E:			.block 1			; DATA XREF: divide_d_by_x+456↓w
 
 ; Same address as var_flags_4E, purely a readability alias. For roughly
 ; 0xD931-0xE380 (divide_d_by_x chunks D931/DC77/DD38/DD59/E112/start-of-
-; E363, plus a short second instance around update_lambda_stft - see below), and
+; E363, plus a short second instance around update_fuel_trim_slow - see below), and
 ; var_flags_4E is deliberately overwritten with var_trim_state's value and
 ; used as a scratch register so the existing tbbc/tbbs/setb/clrb encodings
 ; can be reused against var_trim_state's bits instead of compiling separate
-; code (see the header comment above calc_inj_pw_base in divide_d_by_x, and
+; code (see the header comment above calc_inj_pw_learned_corr in divide_d_by_x, and
 ; docs/fuel_calculation_system.md).
 ;
-; Applied so far: calc_inj_pw_base's own body, reset_pw_ramp_limiter/
-; ramp_limit_inj_pw/ramp_limit_inj_pw_simple, and update_lambda_stft's full body
+; Applied so far: calc_inj_pw_learned_corr's own body, reset_pw_ramp_limiter/
+; ramp_limit_inj_pw/ramp_limit_inj_pw_simple, and update_fuel_trim_slow's full body
 ; (through locret_DB74, including clear_trim_state_bit2/clear_trim_state_bit0).
 ;
 ; NOT yet applied: loc_DC77's body past its entry commit, and everything
@@ -1101,7 +1067,7 @@ var_tps:			.block 1			; DATA XREF: async_throttle_inject+F↓r
 								; docs/adc_system.md.
 								; divide_d_by_x+845↓r ...
 				.block 1
-var_tha:			.block 1			; DATA XREF: injector_cold_start:loc_CD50↓r
+var_tha:			.block 1			; DATA XREF: injector_prime_warm:loc_CD50↓r
 								; Intake air temperature - **INVERTED**. The NTC
 								; thermistor gives high voltage when COLD, and
 								; adc_handler_tha stores B XOR 0xFF, so in this
@@ -1118,10 +1084,9 @@ var_tham:			.block 1			; DATA XREF: factory_self_test+238↓r
 								; var_tha above: stored as B XOR 0xFF, so HIGH = HOT.
 								; ROM:FF50↓w
 var_adc_battery:		.block 1			; DATA XREF: divide_d_by_x+785↓r
-								; Raw battery-voltage ADC byte, and INVERSELY related to
-								; voltage - the table in docs/adc_system.md runs 13.92V
-								; -> 0x1E, 16.40V -> 0x11, so a LOWER byte means a
-								; HIGHER voltage.
+								; Raw battery-voltage ADC byte. RISES with voltage:
+								; V = 0.0774 * byte + 0.06, so 0x93 = 11.4V and
+								; 0xB4 = 14.0V. (An earlier note here said inverse.)
 								;
 								; Feeds var_inj_battery_adjust =
 								; table_rB_fixed_32_interpolate(B) / 64, the injector
@@ -1193,7 +1158,7 @@ var_lambda_integrator:		.block 2			; DATA XREF: divide_d_by_x:loc_D026↓r
 								; own header.
 var_lambda_avg:			.block 1			; DATA XREF: divide_d_by_x+B73↓r
 								; Byte-scale companion to var_lambda_integrator, and
-								; NOT independent of it: update_lambda_stft steps this
+								; NOT independent of it: update_fuel_trim_slow steps this
 								; by 0x0F with clamps at 0x1A/0xE6 while stepping the
 								; integrator by 0x0F5C with clamps at 0x1A00/0xE600.
 								; Those clamp pairs are the same numbers scaled by 256,
@@ -1307,7 +1272,7 @@ var_temp_7A:			.block 1			; DATA XREF: map_rD_rX_interpolate+14↓w
 								; map_rD_rX_interpolate+16↓r ...
 var_temp_7B:			.block 1			; DATA XREF: map_rD_rX_interpolate+27↓w
 								; divide_d_by_x:loc_CFC9↓w ...
-var_temp_7C:			.block 1			; DATA XREF: update_ign_timing_blend+178↓w
+var_temp_7C:			.block 1			; DATA XREF: update_fuel_transient+178↓w
 								; calc_4ms_corrections+248↓w
 				.block 2
 clear_vars_end:			.block 1			; DATA XREF: divide_d_by_x+D1↓o
@@ -1412,8 +1377,8 @@ var_nv_trim_unk_96:		.block 1			; DATA XREF: clear_nv_ram+2E↓w
 								; wipes ALL NV RAM via clear_nv_ram on
 								; failure.
 								;
-								; Consumers: scale_by_nv_trim_o2 (an ignition-timing
-								; -adjacent calculation near update_ign_timing_blend),
+								; Consumers: scale_by_nv_trim_o2 (part of the transient
+								; fuel correction, update_fuel_transient),
 								; and CPU2 via copy_dma_tx's
 								; dmatx_nv_trim_o2.
 								;
@@ -1439,9 +1404,9 @@ var_nv_trim_unk_96:		.block 1			; DATA XREF: clear_nv_ram+2E↓w
 								;
 								; NOTE ON THE DMA OFFSET: the CPU1->CPU2
 								; direction uses CPU1 = CPU2 + 0x13B, NOT
-								; the 0xDA that applies to the CPU2->CPU1
+								; the 0xD9 that applies to the CPU2->CPU1
 								; direction. (An earlier revision of this
-								; comment used 0xDA here and landed inside
+								; comment used the other offset and landed inside
 								; CPU2's var_serbus_rx buffer, which is
 								; what flagged the error.) Confirmed by the
 								; many already-matching name pairs across
@@ -1450,9 +1415,13 @@ var_nv_trim_unk_96:		.block 1			; DATA XREF: clear_nv_ram+2E↓w
 								; dmatx_lambda_state/dmarx_lambda_state,
 								; dmatx_knock_retard_info/dmarx_knock_info.
 				.block 1
-var_nv_trim_unk_98:		.block 1			; DATA XREF: clear_nv_ram:loc_C841↓w
+var_nv_baro:			.block 1			; DATA XREF: clear_nv_ram:loc_C841↓w
 								; divide_d_by_x+1E6E↓r ...
-								; PIM at start
+								; Learned barometric pressure (high byte of var_pim2,
+								; ~1.022 kPa per count). Learned when the starter engages
+								; after the crank has been still for ~2s with steady
+								; manifold pressure - see var_flags_47.0. Was
+								; var_nv_trim_unk_98.
 				.block 1
 var_nv_idle_trim:		.block 1			; DATA XREF: divide_d_by_x+165↓r
 								; clear_nv_ram+3E↓w ...
@@ -1493,7 +1462,7 @@ var_diag_errors_4:		.block 1			; DATA XREF: divide_d_by_x+D6↓o
 								; A0.2 - Speed sensor error
 								; A0.3 - Starter signal	error
 								; A0.4 -
-								; A0.5 - O2 sensor heater error
+								; A0.5 - O2 sensor signal error
 								; A0.6 -
 								; A0.7 -
 var_ne_count:			.block 1			; DATA XREF: calc_4ms_corrections+37E↓r
@@ -1504,8 +1473,10 @@ var_ne_count:			.block 1			; DATA XREF: calc_4ms_corrections+37E↓r
 va_ne_count_2:			.block 1			; DATA XREF: clear_ne_sync_errors:loc_DD2F↓r
 								; ROM:EDD3↓r ...
 								; Copy of var_ne_count
-var_overrun_advance:		.block 1			; DATA XREF: calc_4ms_corrections+4A↓w
+var_overrun_retard:		.block 1			; DATA XREF: calc_4ms_corrections+4A↓w
 								; calc_4ms_corrections+6F↓w	...
+								; Overrun RETARD, added into dmatx_total_retard. Decays by
+								; 9 per pass; only 0x2B (5 deg) of it is ever applied.
 var_ign_temp:			.block 1			; DATA XREF: iv6_ne_process+62↓w
 								; iv6_ne_process+69↓r ...
 				.block 1
@@ -1540,7 +1511,7 @@ diag_code_index:		.block 1			; DATA XREF: divide_d_by_x+14D↓w
 								; ROM:loc_DFD4↓r ...
 var_fuelcut_recovery_cnt:	.block 1			; DATA XREF: divide_d_by_x+113↓r
 								; Fuel-cut recovery counter, 0..2, local to
-								; update_ign_timing_blend.
+								; update_fuel_transient.
 								;
 								; Reset to 0 whenever var_limiter_flags.0 says fuel cut
 								; is ACTIVE (loc_E8F6), then incremented once per
@@ -1554,18 +1525,24 @@ var_fuelcut_recovery_cnt:	.block 1			; DATA XREF: divide_d_by_x+113↓r
 								; fuel-cut exit and then get out of the way. Seeded to
 								; 0xFF on the init path, which is >= 2, so no bump
 								; happens at start-up.
-								; update_ign_timing_blend+25↓r	...
-								; Read/written by update_ign_timing_blend's ignition-
-								; timing/knock blend (init path sets it
+								; update_fuel_transient+25↓r	...
+								; Read/written by update_fuel_transient's
+								; transient fuel sum (init path sets it
 								; to 0xFF) - see that function's own
 								; Reads/Writes header. Not renamed: role
 								; not confirmed with full instruction-
 								; level confidence (see that header's
 								; "NOT fully confirmed" note).
-var_iscv_relay_cnt:		.block 1			; DATA XREF: iv6_4ms_process+9↓r
+var_cpu2_link_health:		.block 1			; DATA XREF: iv6_4ms_process+9↓r
 								; iv6_4ms_process:loc_F81B↓w
-var_iscv_error_cnt:		.block 1			; DATA XREF: iv6_4ms_process:loc_F7E9↓w
+								; CPU2 link health. +0x10 per heartbeat up to 0x20 (link
+								; good, var_flags_46.7 cleared); on a miss the high digit
+								; is dropped and the low digit counts misses to 3, which
+								; sets var_flags_46.7. Was var_iscv_relay_cnt.
+var_cpu2_link_missed:		.block 1			; DATA XREF: iv6_4ms_process:loc_F7E9↓w
 								; iv6_4ms_process:loc_F7FD↓w ...
+								; 4ms ticks since CPU2's heartbeat last changed level.
+								; 0x16 (88ms) is one miss. Was var_iscv_error_cnt.
 var_4m_cnt_AD:			.block 1			; DATA XREF: divide_d_by_x:loc_C749↓w
 								; Saturating counter, advanced every 4ms by
 								; increment_counters via COUNTER_ARG(var_4m_cnt_AD, 25)
@@ -1841,50 +1818,48 @@ var_4ms_cnt_C5:			.block 1			; DATA XREF: divide_d_by_x+12A↓r
 var_cnt_C6:			.block 1			; DATA XREF: iv6_4ms_process+5F↓w
 								; iv6_4ms_process+63↓r
 var_cnt_C7:			.block 1			; DATA XREF: divide_d_by_x+F0↓r
-								; PURPOSE: general since-start elapsed timer, seeded to
-								; 0xFF at reset and used as a readiness gate in at least
-								; five unrelated places - 0x3D (244ms) before the
-								; background calc at loc_C8B4, before an ISC step at
-								; loc_D3BD and before setting var_ignition_flags.2;
-								; 0x07 (28ms) in the DD51 diagnostic phase; and 0xFF
-								; (saturated, ~1.0s) as one of the conditions arming
-								; var_flags_47.0 for the PIM NV-trim write.
+								; PURPOSE: time since the last crank (NE) pulse, seeded to
+								; 0xFF at reset. iv6_ne_process reloads it on every pulse
+								; (`xch a, var_cnt_C7` at bg_ne_process_F06B: 0, or 8 while
+								; the crank position is unknown). 0x08 (66ms) makes the
+								; speed measurement substitute its maximum period; 0x3D
+								; (0.5s) means the engine has stopped, before the background
+								; calc at loc_C8B4, an ISC step at loc_D3BD and setting
+								; var_ignition_flags.2; 0x07 (57ms) is used in the DD51
+								; diagnostic phase; 0xFF (~2.1s) is one of the conditions
+								; arming var_flags_47.0 for the barometric learn.
 								;
-								; Note loc_FBE2 does `xch a, var_cnt_C7` - an exchange,
-								; not a read - so it is also used as a scratch swap
-								; there.
-								;
-								; Saturating counter, advanced every 4ms by
+								; Saturating counter, advanced every 8ms by
 								; increment_counters via COUNTER_ARG(var_cnt_C7, 6)
 								; called from iv6_4ms_process.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								;
-								; Compared against: 0x07 (28ms), 0x3D (244ms), 0xFF (1.0s)
+								; Compared against: 0x07 (57ms), 0x08 (66ms), 0x3D (0.5s), 0xFF (2.1s)
 								; divide_d_by_x+2E9↓r ...
 var_cnt_C8:			.block 1			; DATA XREF: divide_d_by_x:loc_D1FD↓r
-								; PURPOSE: 488ms (0x7A) window in the D1DD periodic
+								; PURPOSE: 1.0s (0x7A) window in the D1DD periodic
 								; chunk. When it expires the code clears it and runs
 								; the var_cnt_EA counter block, so it paces that
 								; slower group.
 								;
-								; Saturating counter, advanced every 4ms by
+								; Saturating counter, advanced every 8ms by
 								; increment_counters via COUNTER_ARG(var_cnt_C7, 6)
 								; called from iv6_4ms_process.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								;
-								; Compared against: 0x7A (488ms)
+								; Compared against: 0x7A (1.0s)
 								; divide_d_by_x+C67↓w
 var_cnt_C9:			.block 1			; DATA XREF: divide_d_by_x:loc_DC8F↓r
-								; Saturating counter, advanced every 4ms by
+								; Saturating counter, advanced every 8ms by
 								; increment_counters via COUNTER_ARG(var_cnt_C7, 6)
 								; called from iv6_4ms_process.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								; divide_d_by_x+1701↓w
 var_cnt_CA:			.block 1			; DATA XREF: divide_d_by_x:loc_DCCD↓r
-								; Saturating counter, advanced every 4ms by
+								; Saturating counter, advanced every 8ms by
 								; increment_counters via COUNTER_ARG(var_cnt_C7, 6)
 								; called from iv6_4ms_process.
 								; Its increments therefore never mention this symbol -
@@ -1893,32 +1868,32 @@ var_cnt_CA:			.block 1			; DATA XREF: divide_d_by_x:loc_DCCD↓r
 var_cnt_knock_decay:		.block 1			; DATA XREF: ROM:F644↓r
 								; PURPOSE: knock-retard decay interval. knock_retard_decay
 								; is called every 4ms but only acts when this reaches
-								; 0x40 (256ms), at which point it is cleared and
+								; 0x40 (0.5s), at which point it is cleared and
 								; var_knock_retard is reduced by 2. So retard bleeds off
-								; at 2 counts per 256ms regardless of how often the
-								; caller runs.
+								; at 2 counts (0.23 deg) per 0.5s regardless of how often
+								; the caller runs.
 								;
-								; Saturating counter, advanced every 4ms by
+								; Saturating counter, advanced every 8ms by
 								; increment_counters via COUNTER_ARG(var_cnt_C7, 6)
 								; called from iv6_4ms_process.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								;
-								; Compared against: 0x40 (256ms)
+								; Compared against: 0x40 (0.5s)
 								; ROM:loc_F64C↓w
 var_cnt_CC:			.block 1			; DATA XREF: knock_retard_decay:loc_F6E5↓w
 								; PURPOSE: knock-MCU handshake timer. Cleared at
-								; loc_F6E7 and, once past 0x06 (24ms), drives PORTB.2 -
+								; loc_F6E7 and, once past 0x06 (49ms), drives PORTB.2 -
 								; the knock MCU strobe - so it paces that handshake
 								; rather than measuring an engine condition.
 								;
-								; Saturating counter, advanced every 4ms by
+								; Saturating counter, advanced every 8ms by
 								; increment_counters via COUNTER_ARG(var_cnt_C7, 6)
 								; called from iv6_4ms_process.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								;
-								; Compared against: 0x06 (24ms)
+								; Compared against: 0x06 (49ms)
 								; knock_retard_decay:loc_F6E7↓r
 var_cnt_CD:			.block 1			; DATA XREF: divide_d_by_x+67A↓w
 								; Saturating counter, advanced every 32ms by
@@ -2082,7 +2057,7 @@ var_cnt_DA:			.block 1			; DATA XREF: calc_4ms_corrections+128↓w
 								; a per-symbol search will only ever find the clears.
 								;
 								; Compared against: 0x14 (640ms)
-								; calc_ign_timing_min+5A↓w	...
+								; calc_ign_transient_limit+5A↓w	...
 var_cnt_iscv_table_dwell:	.block 1			; DATA XREF: divide_d_by_x:loc_D34B↓w
 								; PURPOSE: ISC table-selection dwell. Cleared at
 								; loc_D34D; once past 0x5C (2.9s) calc_iscv switches
@@ -2250,11 +2225,11 @@ var_stft_dwell_cnt:		.block 1			; DATA XREF: ROM:loc_DA70↓w
 								; Compared against: 0x40 (4.1s)
 								; ROM:DA75↓r
 								; "Closed-loop conditions have held steady" dwell
-								; timer for update_lambda_stft.
+								; timer for update_fuel_trim_slow.
 								;
 								; Free-running: increment_counters bumps it every
 								; tick via COUNTER_ARG(var_cnt_E1, 7), which
-								; covers 0xE1-0xE7. update_lambda_stft CLEARS it
+								; covers 0xE1-0xE7. update_fuel_trim_slow CLEARS it
 								; (loc_DA70) whenever the entry conditions fail -
 								; RPM below 0x14, PIM below 0x16, or the throttle
 								; not closed long enough (var_flags_46.2) - so it
@@ -2340,57 +2315,59 @@ var_cnt_E9:			.block 1			; DATA XREF: divide_d_by_x:loc_D3B1↓w
 								; divide_d_by_x+E3F↓r ...
 var_cnt_EA:			.block 1			; DATA XREF: divide_d_by_x+3CE↓w
 								; PURPOSE: general post-event dwell, cleared at
-								; loc_C96B. Two thresholds: 0x1E (960ms) and 0x3C
-								; (1.9s). Also forwarded to CPU2 verbatim as
+								; loc_C96B. Two thresholds: 0x1E (30s) and 0x3C
+								; (60s). Also forwarded to CPU2 verbatim as
 								; dmatx_cnt_unk_20F, so its value is consumed on both
 								; sides of the DMA link.
 								;
-								; Saturating counter, advanced every 32ms by
+								; Saturating counter, advanced every 1.0s by
 								; increment_counters via COUNTER_ARG(var_cnt_EA, 5)
-								; called from loc_D1DD (32ms slot).
+								; called from loc_D1FD, paced by var_cnt_C8.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								;
-								; Compared against: 0x1E (960ms), 0x3C (1.9s)
+								; Compared against: 0x1E (30s), 0x3C (60s)
 								; divide_d_by_x+C69↓t ...
 var_cnt_EB:			.block 1			; DATA XREF: divide_d_by_x:loc_CB45↓w
-								; Saturating counter, advanced every 32ms by
+								; Saturating counter, advanced every 1.0s by
 								; increment_counters via COUNTER_ARG(var_cnt_EA, 5)
-								; called from loc_D1DD (32ms slot).
+								; called from loc_D1FD, paced by var_cnt_C8.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								; divide_d_by_x:loc_CB63↓w ...
-var_o2_heater_current_error_cnt:	.block 1		; DATA XREF: ROM:loc_DE08↓w
+var_cnt_o2_midband:			.block 1		; DATA XREF: ROM:loc_DE08↓w
 								; ROM:loc_DE0A↓r
-var_cnt_o2_heater_dwell:	.block 1			; DATA XREF: ROM:DE22↓r
-								; PURPOSE: O2-heater measurement dwell. The heater
-								; current check at loc_DE1C only proceeds once this
-								; passes 0x0A (320ms), giving the reading time to
-								; settle before it is judged against the 0x48/0x8F
-								; window.
+								; Seconds the O2 signal has stayed between 0x48 and 0x8F
+								; (0.35V-0.70V) in conditions where it should be switching.
+								; 0x3C (60s) sets the O2 signal error.
+var_cnt_o2_swing_window:	.block 1			; DATA XREF: ROM:DE22↓r
+								; PURPOSE: 10-second window for counting O2 sensor swings.
+								; When it reaches 0x0A loc_DE42 checks var_o2_swing_cnt:
+								; 4 or more lean-to-rich swings clear the O2 signal error,
+								; and the count and window then restart.
 								;
-								; Saturating counter, advanced every 32ms by
+								; Saturating counter, advanced every 1.0s by
 								; increment_counters via COUNTER_ARG(var_cnt_EA, 5)
-								; called from loc_D1DD (32ms slot).
+								; called from loc_D1FD, paced by var_cnt_C8.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								;
-								; Compared against: 0x0A (320ms)
+								; Compared against: 0x0A (10s)
 								; ROM:DE56↓w
 var_cnt_lambda_stuck:		.block 1			; DATA XREF: ROM:loc_DEE3↓w
 								; PURPOSE: lambda-stuck fault dwell. Cleared while the
 								; O2 reading still looks alive; once it survives to 0x5A
-								; (2.9s) loc_DEE5 sets var_error_flags2.6 - the
-								; 'O2 persistently rich' fault - and raises the
+								; (90s) loc_DEE5 sets var_error_flags2.6 - the
+								; 'O2 persistently lean' fault - and raises the
 								; matching diagnostic codes.
 								;
-								; Saturating counter, advanced every 32ms by
+								; Saturating counter, advanced every 1.0s by
 								; increment_counters via COUNTER_ARG(var_cnt_EA, 5)
-								; called from loc_D1DD (32ms slot).
+								; called from loc_D1FD, paced by var_cnt_C8.
 								; Its increments therefore never mention this symbol -
 								; a per-symbol search will only ever find the clears.
 								;
-								; Compared against: 0x5A (2.9s)
+								; Compared against: 0x5A (90s)
 								; ROM:loc_DEE5↓r
 var_tps_closed_cnt:		.block 1			; DATA XREF: divide_d_by_x+C6F↓w
 								; ROM:FCF6↓w ...
@@ -2439,13 +2416,13 @@ var_pim_baseline:		.block 1			; DATA XREF: adc_handler_pim+63↓w
 								; var_cnt_C7 saturating at 0xFF arms
 								; var_flags_47.0 - and that finally clamps
 								; this baseline value through clamp_rB and
-								; commits it to var_nv_trim_unk_98 via
+								; commits it to var_nv_baro via
 								; write_rB_nv_ram.
 var_gearing:			.block 1			; DATA XREF: calc_4ms_corrections+9C↓r
 								; calc_4ms_corrections+EC↓r	...
 unk_FC:				.block 1			; DATA XREF: divide_d_by_x+20D7↓w
 								; WRITE-ONLY in this file: written by loc_E66C,
-								; Holds ((61h - var_nv_trim_unk_98) * 12h) / 64, saturating, low
+								; Holds ((61h - var_nv_baro) * 12h) / 64, saturating, low
 								; byte only. The subtraction clamps to 0 on borrow. Note the
 								; UNDIVIDED product is what loc_E66C then adds to dmatx_pim (it is
 								; pushed before the divide and pulled after), so this variable is a
@@ -2503,8 +2480,10 @@ var_tps_closed_ref:		.block 1			; DATA XREF: divide_d_by_x+FA↓w
 								; threshold" debounce require the reading
 								; to hold steady rather than just dip
 								; once.
-var_adc_o2_sensor:		.block 1			; DATA XREF: factory_self_test+231↓r
-								; adc_handler_o2_heater+15↓r ...
+var_adc_unk_0C:			.block 1			; DATA XREF: factory_self_test+231↓r
+								; adc_handler_o2_signal+15↓r ...
+								; ADC channel 0x0C. Signal not identified; only its top two
+								; bits are used, to pick a table_adc_lambda_C249 entry.
 var_io_input1_tmp:		.block 1			; DATA XREF: check_io_inputs+2C↓o
 var_io_input2_tmp:		.block 1			; DATA XREF: check_io_inputs+5D↓o
 var_asr2_time:			.block 1			; DATA XREF: iv6_ne_process+8↓w
@@ -2559,8 +2538,10 @@ var_tps_delta_rate:		.block 1			; DATA XREF: update_tps_delta_rate:loc_CE58↓w
 								; directions.
 var_overrun_fuel_mult:		.block 1			; DATA XREF: divide_d_by_x:loc_CECA↓w
 								; divide_d_by_x+93A↓r ...
-var_accel_enrich:		.block 1			; DATA XREF: divide_d_by_x+93D↓w
+var_overrun_fuel_reduction:	.block 1			; DATA XREF: divide_d_by_x+93D↓w
 								; divide_d_by_x+1F3E↓r
+								; A fuel REDUCTION at light throttle / overrun, not an
+								; enrichment. Was var_accel_enrich.
 var_lambda_step:		.block 1			; DATA XREF: divide_d_by_x+9E8↓o
 								; divide_d_by_x+9EE↓w ...
 				.block 1
@@ -2569,8 +2550,8 @@ var_lambda_step_lo:		.block 1			; DATA XREF: divide_d_by_x+A0E↓w
 var_lambda_step_hi:		.block 1			; DATA XREF: divide_d_by_x+A1A↓w
 word_125:			.block 2			; DATA XREF: adc_handler_pim+46↓w
 								; adc_handler_pim+4E↓r
-var_ign_blend_out:		.block 1			; DATA XREF: divide_d_by_x+C7E↓r
-								; update_ign_timing_blend's final OUTPUT, stored at
+var_fuel_transient_out:		.block 1			; DATA XREF: divide_d_by_x+C7E↓r
+								; update_fuel_transient's final OUTPUT, stored at
 								; loc_EA05 as the last act of that function. SIGNED:
 								; the injector-PW chain branches on its sign with
 								; `bpz` when adding it, and the ISC/limiter check at
@@ -2582,56 +2563,53 @@ var_ign_blend_out:		.block 1			; DATA XREF: divide_d_by_x+C7E↓r
 								; chain (see fuel_calculation_system.md), and it gates
 								; an ISC/fuel-cut path near loc_D228.
 								; divide_d_by_x+211F↓r ...
-								; Written by update_ign_timing_blend's ignition-timing/
-								; knock blend (its final output register,
-								; per that function's own header) - not
-								; renamed pending the middle-blend
-								; arithmetic's own confirmation.
+								; Fuel only: no ignition code reads it. Was
+								; var_ign_blend_out.
 				.block 1
-var_ign_blend_accum:		.block 1			; DATA XREF: divide_d_by_x+2235↓r
+var_fuel_transient_accum:	.block 1			; DATA XREF: divide_d_by_x+2235↓r
 								; The signed accumulator inside
-								; update_ign_timing_blend - see that function's header
+								; update_fuel_transient - see that function's header
 								; for how the blend term is formed and for the
 								; saturation trick that pins it at +32767/-32768.
 								;
 								; Its SIGN is then used as a selector: at loc_E7CD
-								; `ld b, var_ign_blend_accum / bpz` chooses table_ign_rpm_pos when
-								; non-negative and table_ign_rpm_neg when negative.
-								; update_ign_timing_blend+1F↓w	...
-								; Read/written by update_ign_timing_blend - see that
+								; `ld b, var_fuel_transient_accum / bpz` chooses table_fuel_transient_rpm_pos when
+								; non-negative and table_fuel_transient_rpm_neg when negative.
+								; update_fuel_transient+1F↓w	...
+								; Read/written by update_fuel_transient - see that
 								; function's Reads/Writes header.
 				.block 1
-var_ign_blend_hist0:		.block 1			; DATA XREF: update_ign_timing_blend+14↓w
-								; Stage 0 (newest) of update_ign_timing_blend's 3-stage
+var_fuel_transient_hist0:	.block 1			; DATA XREF: update_fuel_transient+14↓w
+								; Stage 0 (newest) of update_fuel_transient's 3-stage
 								; delay line: hist2 <- hist1 <- hist0 <- new, shifted
 								; once per qualifying tick at loc_E907. The init path
 								; seeds all three to the same PIM-table baseline so the
 								; line starts flat. NOTE the old name's 'knock' was a
 								; wrong guess inherited from the same mistake that
-								; produced var_unk_knk_133 - this is ignition-blend
+								; produced var_unk_knk_133 - this is transient-fuel
 								; history, not knock data.
-								; update_ign_timing_blend+3F↓r	...
+								; update_fuel_transient+3F↓r	...
 				.block 1
-var_ign_blend_hist1:		.block 1			; DATA XREF: update_ign_timing_blend+17↓w
+var_fuel_transient_hist1:	.block 1			; DATA XREF: update_fuel_transient+17↓w
 								; Stage 1 (middle) of the delay line - see
-								; var_ign_blend_hist0.
-								; update_ign_timing_blend+85↓r	...
-								; Read/written by update_ign_timing_blend - see that
+								; var_fuel_transient_hist0.
+								; update_fuel_transient+85↓r	...
+								; Read/written by update_fuel_transient - see that
 								; function's Reads/Writes header.
 				.block 1
-var_ign_blend_hist2:		.block 1			; DATA XREF: update_ign_timing_blend+1A↓w
+var_fuel_transient_hist2:	.block 1			; DATA XREF: update_fuel_transient+1A↓w
 								; Stage 2 (oldest) of the delay line - see
-								; var_ign_blend_hist0. Also the lower bound the blend
-								; clamps var_ign_blend_hist0 against.
-								; update_ign_timing_blend+2C↓r	...
-								; Read/written by update_ign_timing_blend - see that
+								; var_fuel_transient_hist0. Also the lower bound the blend
+								; clamps var_fuel_transient_hist0 against.
+								; update_fuel_transient+2C↓r	...
+								; Read/written by update_fuel_transient - see that
 								; function's Reads/Writes header.
 				.block 1
 var_pim_tps_est:		.block 1			; DATA XREF: calc_dmatx_pim+10↓w
 								; divide_d_by_x+208F↓r ...
 								; Throttle-derived estimate of manifold pressure:
 								; (var_tps + var_unk_tps_143*0x40) >> 3, scaled by
-								; var_pim_trim_scale and doubled. Recomputed at the
+								; var_baro_scale and doubled. Recomputed at the
 								; top of calc_dmatx_pim each pass. Head of the
 								; two-stage filter chain feeding the transient
 								; correction - see that function's header.
@@ -2659,60 +2637,55 @@ var_enrich_unk_138:		.block 1			; DATA XREF: apply_enrich_and_trims+61↓w
 var_scaled_ve_tham:		.block 1			; DATA XREF: apply_enrich_and_trims↓r
 								; divide_d_by_x+1F65↓w
 				.block 1
-var_ign_rpm_term:		.block 1			; DATA XREF: divide_d_by_x+2242↓w
-								; RPM-table lookup result feeding the ignition blend:
+var_fuel_transient_rpm_term:	.block 1			; DATA XREF: divide_d_by_x+2242↓w
+								; RPM-table lookup result feeding the transient fuel:
 								; table_rD_fixed64_interpolate over var_rpm_x_5p12
-								; against table_ign_rpm_pos or table_ign_rpm_neg (whichever
-								; var_ign_blend_accum's sign selected), stored here at
+								; against table_fuel_transient_rpm_pos or table_fuel_transient_rpm_neg (whichever
+								; var_fuel_transient_accum's sign selected), stored here at
 								; loc_E7D8 and consumed later in
-								; update_ign_timing_blend.
-								; update_ign_timing_blend+115↓r
-								; Written by loc_E7D8; read by loc_E978. Purpose
-								; not established - left named unk_ deliberately
-								; per CLAUDE.md (rename only on confirmed
-								; understanding).
-var_ign_ect_term:		.block 1			; DATA XREF: divide_d_by_x:loc_E7FA↓w
-								; Warm-up ignition correction term, ECT-derived.
-								; Seeded only on update_ign_timing_blend's init
+								; update_fuel_transient.
+								; update_fuel_transient+115↓r
+								; Written by loc_E7D8; read by loc_E978.
+var_fuel_transient_ect_term:	.block 1			; DATA XREF: divide_d_by_x:loc_E7FA↓w
+								; Warm-up transient FUEL term, ECT-derived.
+								; Seeded only on update_fuel_transient's init
 								; pass (var_flags_44.5 CLEAR) as
 								; table_ect_C185 (scaled through scale_by_nv_trim_o2, which
 								; folds in the O2-learned NV trim) plus
 								; table_ect_C17C, saturated at 0xFFFF.
 								;
-								; Thereafter decay_ign_ect_term subtracts 12 per
+								; Thereafter decay_fuel_transient_ect_term subtracts 12 per
 								; tick down to 0 while the engine runs, and the
 								; value is consumed by an `add d, ...` into the
-								; timing sum at loc_E80F. Seed-then-bleed, so it
+								; transient fuel sum at loc_E80F. Seed-then-bleed, so it
 								; contributes most just after the init pass and
 								; fades out.
 								; divide_d_by_x+2272↓r ...
 								; Written by loc_E7FA, loc_E83F; read by
-								; loc_E7FD, decay_ign_ect_term. Purpose not established -
-								; left named unk_ deliberately per CLAUDE.md
-								; (rename only on confirmed understanding).
+								; loc_E7FD, decay_fuel_transient_ect_term.
 				.block 1
-var_ign_blend_pos:		.block 1			; DATA XREF: divide_d_by_x+227C↓w
+var_fuel_transient_pos:		.block 1			; DATA XREF: divide_d_by_x+227C↓w
 								; Endpoint value used twice by
-								; update_ign_timing_blend's final lookup: as one of the
+								; update_fuel_transient's final lookup: as one of the
 								; two Y-endpoints of an on-the-fly 2-entry
 								; table_pair_interpolate (loc_E9DB), and directly at
 								; loc_E9F0 where it is the DEFAULT selection.
 								;
-								; Its partner var_ign_blend_neg is selected instead when
+								; Its partner var_fuel_transient_neg is selected instead when
 								; var_diag_errors_5.0 is set - that flag being the
 								; 'value was negated' marker from the abs() idiom - so
 								; the pos/neg naming follows the selector, not a
 								; measured sign of the values themselves.
-								; update_ign_timing_blend+175↓r ...
+								; update_fuel_transient+175↓r ...
 								; Written by loc_E815; read by loc_E9C8,
 								; loc_E9F0. Purpose not established - left named
 								; unk_ deliberately per CLAUDE.md (rename only
 								; on confirmed understanding).
 				.block 1
-var_ign_blend_neg:		.block 1			; DATA XREF: divide_d_by_x+2291↓w
+var_fuel_transient_neg:		.block 1			; DATA XREF: divide_d_by_x+2291↓w
 								; The other endpoint - selected at loc_E9F0 when
-								; var_diag_errors_5.0 is SET. See var_ign_blend_pos.
-								; update_ign_timing_blend+170↓r ...
+								; var_diag_errors_5.0 is SET. See var_fuel_transient_pos.
+								; update_fuel_transient+170↓r ...
 								; Written by loc_E815; read by loc_E9C8,
 								; loc_E9F0. Purpose not established - left named
 								; unk_ deliberately per CLAUDE.md (rename only
@@ -2720,12 +2693,12 @@ var_ign_blend_neg:		.block 1			; DATA XREF: divide_d_by_x+2291↓w
 				.block 1
 var_unk_tps_143:		.block 1			; DATA XREF: divide_d_by_x:loc_E534↓w
 								; get_tps_unk+8↓r
-var_pim_trim_scale:		.block 1			; DATA XREF: divide_d_by_x+E83↓r
+var_baro_scale:			.block 1			; DATA XREF: divide_d_by_x+E83↓r
 								; calc_dmatx_pim+A↓r ...
 								; Learned PIM/barometric trim expressed as a
-								; multiplier: (var_nv_trim_unk_98 / 2) / 0x61,
+								; multiplier: (var_nv_baro / 2) / 0x61,
 								; saturated to 0xFF, computed in
-								; validate_nv_trim_pim - which merely SITS in
+								; validate_nv_baro - which merely SITS in
 								; adc_handler_pim'''s address range; an earlier
 								; note here credited that handler by mistake
 								; (0x50 substituted when var_flags_42.0 says the
@@ -2743,7 +2716,7 @@ unk_145:			.block 1			; DATA XREF: calc_dmatx_pim+7↓w
 								; captures the high byte of X, not the load. X arrives from the
 								; caller - both call sites run apply_enrich_and_trims immediately
 								; before - and is what mult_rBrX2 then multiplies by
-								; var_pim_trim_scale into var_pim_tps_est. X's provenance through
+								; var_baro_scale into var_pim_tps_est. X's provenance through
 								; the multiply library is NOT traced, so what its high byte means
 								; is still open; only the fact that it is X and not the load is
 								; settled here (mov direction confirmed against the opcode table).
@@ -2822,49 +2795,63 @@ var_trac_tps_raw:		.block 1			; DATA XREF: factory_self_test+C↓r
 								; factory_self_test+23E↓r ...
 var_lambda_ign_corr:		.block 1			; DATA XREF: calc_4ms_corrections:loc_EE5F↓w
 								; calc_4ms_corrections+52C↓r
-var_open_loop_ign_corr:		.block 1			; DATA XREF: divide_d_by_x+14A↓w
+var_ign_ect_corr:		.block 1			; DATA XREF: divide_d_by_x+14A↓w
 								; calc_4ms_corrections:loc_EC4D↓r ...
-var_ign_knock_retard_base:	.block 1			; DATA XREF: calc_ign_timing_min+3↓r
-								; calc_ign_timing_min+79↓r	...
+								; Coolant temperature correction to ignition advance.
+								; Centred on 0x80.
+var_ign_base_advance:		.block 1			; DATA XREF: calc_ign_transient_limit+3↓r
+								; calc_ign_transient_limit+79↓r	...
+								; Base advance: CPU2's map value plus coolant and idle
+								; corrections, limited to 0..0xE7. 0.234 deg per count,
+								; deg BTDC = 0.234 * n - 5. The retards are subtracted
+								; from this.
 var_ign_advance_trim:		.block 1			; DATA XREF: calc_4ms_corrections+3A4↓w
 								; calc_4ms_corrections+40C↓r ...
-var_ign_cold_advance:		.block 1			; DATA XREF: calc_4ms_corrections:loc_EF8F↓w
+var_ign_base_advance_ramped:	.block 1			; DATA XREF: calc_4ms_corrections:loc_EF8F↓w
 								; calc_4ms_corrections:loc_EF95↓r ...
+								; var_ign_base_advance, allowed to rise by only 4 counts
+								; per pass; capped at 0x2B (5 deg BTDC) while cranking and
+								; fixed at 0x40 on a pressure sensor or CPU2 link fault.
+								; It is the normal running value, not a cold-start one.
 var_ign_advance_max:		.block 1			; DATA XREF: divide_d_by_x+136↓w
 								; calc_4ms_corrections:loc_EEFE↓r ...
 				.block 1
 var_ign_corr_combined:		.block 1			; DATA XREF: calc_4ms_corrections+440↓r
 								; calc_4ms_corrections:loc_EE8E↓w ...
-var_ign_timing_min:		.block 1			; DATA XREF: divide_d_by_x+13F↓w
-								; calc_ign_timing_min:loc_EBEF↓w ...
+var_ign_transient_limit:	.block 1			; DATA XREF: divide_d_by_x+13F↓w
+								; calc_ign_transient_limit:loc_EBEF↓w ...
+								; An UPPER limit on advance (iv6_ne_process takes the
+								; lower of the two). Holds advance down during sudden RPM
+								; and throttle changes and at idle; the anti-jerk purpose
+								; is inferred. Was var_ign_timing_min.
 var_idle_timing_ramp:		.block 1			; DATA XREF: divide_d_by_x+142↓w
 								; calc_4ms_corrections+112↓w ...
-var_ign_min_cand:		.block 1			; DATA XREF: divide_d_by_x+145↓w
-								; Candidate minimum ignition timing, produced inside
-								; calc_ign_timing_min: the negated working value is
+var_ign_transient_limit_cand:	.block 1			; DATA XREF: divide_d_by_x+145↓w
+								; Candidate upper limit on advance, produced inside
+								; calc_ign_transient_limit: the negated working value is
 								; stored here at loc_EBD6 and then clamped against
 								; var_idle_timing_ramp, the smaller of the two winning.
 								; Initialised to 0xFF at reset alongside
-								; var_ign_timing_min and var_idle_timing_ramp - i.e. to
+								; var_ign_transient_limit and var_idle_timing_ramp - i.e. to
 								; 'no limit yet'.
-								; calc_ign_timing_min+80↓w
+								; calc_ign_transient_limit+80↓w
 								; WRITE-ONLY in this file: written by loc_C67A,
 								; loc_EBD6, but no read site exists anywhere
 								; here. Either consumed by CPU2 over the DMA
 								; buffer, or vestigial.
-var_ect_unk_160:		.block 1			; DATA XREF: calc_ign_timing_min:loc_EBE2↓r
+var_ect_unk_160:		.block 1			; DATA XREF: calc_ign_transient_limit:loc_EBE2↓r
 								; calc_ect_unk_160+6↓w
-var_cyl_rpm_delta:		.block 1			; DATA XREF: calc_ign_timing_min:loc_EB84↓w
-								; calc_ign_timing_min:loc_EBB3↓r
+var_cyl_rpm_delta:		.block 1			; DATA XREF: calc_ign_transient_limit:loc_EB84↓w
+								; calc_ign_transient_limit:loc_EBB3↓r
 var_cyl_rpm_filtered:		.block 1			; DATA XREF: calc_4ms_corrections+12A↓w
-								; calc_ign_timing_min+57↓w	...
-var_rpm_ne_sum3:		.block 1			; DATA XREF: calc_ign_timing_min:loc_EB70↓w
+								; calc_ign_transient_limit+57↓w	...
+var_rpm_ne_sum3:		.block 1			; DATA XREF: calc_ign_transient_limit:loc_EB70↓w
 				.block 1
-var_rpm_ne_sum3_prev:		.block 1			; DATA XREF: calc_ign_timing_min+1D↓r
-								; calc_ign_timing_min+30↓w
+var_rpm_ne_sum3_prev:		.block 1			; DATA XREF: calc_ign_transient_limit+1D↓r
+								; calc_ign_transient_limit+30↓w
 				.block 1
 var_rpm_div25_prev:		.block 1			; DATA XREF: calc_4ms_corrections+12F↓w
-								; calc_ign_timing_min+2A↓w	...
+								; calc_ign_transient_limit+2A↓w	...
 var_knock_gate_168:		.block 1			; DATA XREF: divide_d_by_x+314↓w
 								; PERMANENTLY ZERO, and therefore a dead gate.
 								;
@@ -2887,8 +2874,8 @@ var_knock_gate_168:		.block 1			; DATA XREF: divide_d_by_x+314↓w
 								; loc_F5F4. Purpose not established - left named
 								; unk_ deliberately per CLAUDE.md (rename only
 								; on confirmed understanding).
-var_ign_next_cpr:		.block 1			; DATA XREF: ignition_schedule_off↓w
-								; ignition_schedule_on↓w ...
+var_ign_next_cpr:		.block 1			; DATA XREF: ignition_schedule_charge↓w
+								; ignition_schedule_spark↓w ...
 				.block 1
 var_ign_nr_pulses:		.block 1			; DATA XREF: iv6_ne_process+16B↓w
 								; iv6_ne_process:loc_F1E7↓r ...
@@ -2897,13 +2884,17 @@ var_ign_nr_pulses:		.block 1			; DATA XREF: iv6_ne_process+16B↓w
 				.block 1
 var_ign_timing_div_2:		.block 1			; DATA XREF: iv6_ne_process+95↓w
 								; iv6_ne_process:loc_F11E↓r ...
-var_ign_coil_on_time:		.block 1			; DATA XREF: ignition_update_off_time+9↓r
-								; ignition_update_off_time+1C↓r	...
+var_ign_spark_time:		.block 1			; DATA XREF: ignition_calc_charge_start+9↓r
+								; ignition_calc_charge_start+1C↓r	...
+								; CPR0 time of the last spark. The next charge start must
+								; be at least var_ign_off_time_min after it.
 				.block 1
-var_ign_dwell_min:		.block 1			; DATA XREF: calc_4ms_corrections+2A↓w
-								; ignition_update_off_time+12↓r	...
-var_ign_dwell_offset:		.block 1			; DATA XREF: calc_4ms_corrections+21↓w
+var_ign_off_time_min:		.block 1			; DATA XREF: calc_4ms_corrections+2A↓w
+								; ignition_calc_charge_start+12↓r	...
+								; Minimum coil OFF time after a spark, 8us per count.
+var_ign_dwell:			.block 1			; DATA XREF: calc_4ms_corrections+21↓w
 								; iv6_ne_process+76↓r ...
+								; Coil charge time (dwell), 4us per count.
 				.block 1
 var_ign_advance_raw:		.block 1			; DATA XREF: iv6_ne_process+5E↓r
 								; iv6_ne_process:loc_F1A1↓w ...
@@ -2955,23 +2946,16 @@ var_cyl_rough_cnt_hi:		.block 1			; DATA XREF: calc_4ms_corrections+2E4↓w
 diag_code_delay:		.block 1			; DATA XREF: ROM:DFD9↓r
 								; ROM:E016↓w ...
 				.block 1
-var_o2_heater_unk_185:		.block 1			; DATA XREF: ROM:DE1F↓r
-								; Running value in the O2-heater current monitor
-								; (~loc_DE1C-DE50): read at the head of the closed-loop
-								; branch and rewritten on two paths out of it, alongside
-								; var_adc_o2_heater's 0x48/0x8F sanity window and
-								; var_o2_heater_current_error_cnt's 0x3C fault
-								; threshold. Domain is certain; the exact quantity it
-								; holds - a filtered current, or a learned reference -
-								; is not, hence the unk_ kept in the name.
+var_o2_swing_cnt:		.block 1			; DATA XREF: ROM:DE1F↓r
+								; Lean-to-rich swings of the O2 signal in the current
+								; var_cnt_o2_swing_window: loc_DE3B counts one each time
+								; var_adc_o2_signal reaches 0x8F (0.70V) after having been
+								; below 0x48 (0.35V).
 								; ROM:loc_DE3B↓w ...
-								; Written by loc_DE3B, loc_DE50; read by
-								; loc_DE1C. Purpose not established - left named
-								; unk_ deliberately per CLAUDE.md (rename only
-								; on confirmed understanding).
-var_adc_o2_heater:		.block 1			; DATA XREF: ROM:DDFD↓r
+								; Was var_o2_heater_unk_185.
+var_adc_o2_signal:		.block 1			; DATA XREF: ROM:DDFD↓r
 								; ROM:DE27↓r ...
-								; Value	indicating O2 sensor heater current
+								; O2 sensor SIGNAL, 4.9mV per count (0x5C = 0.45V)
 var_cnt_187:			.block 1			; DATA XREF: divide_d_by_x+151↓w
 								; A 16-bit saturating event counter, maintained by the
 								; pair of functions named after it:
@@ -3164,16 +3148,12 @@ var_knock_retard:		.block 1			; DATA XREF: ROM:F56D↓r
 				.block 1
 var_knock_retard_latch:		.block 1			; DATA XREF: ROM:F570↓w
 								; Latched copy of var_knock_retard, taken at loc_F56A
-								; only when var_diag_errors_5.7 is set - i.e. when
-								; persistent knock has coincided with a G1/G2 error.
-								; Read back at loc_F61E. A snapshot of the retard in
-								; force at the moment that fault combination was
-								; detected.
+								; when RPM passes 7200 while knock control is active
+								; (var_diag_errors_5.7). Read back at loc_F61E, so the
+								; retard in force is kept above the speed at which knock
+								; is measured.
 								; ROM:F629↓r
-								; Written by loc_F56A; read by loc_F61E. Purpose
-								; not established - left named unk_ deliberately
-								; per CLAUDE.md (rename only on confirmed
-								; understanding).
+								; Written by loc_F56A; read by loc_F61E.
 				.block 1
 var_knock_info:			.block 1			; DATA XREF: knock_mcu_update+2↓r
 								; knock_mcu_update:loc_F526↓w ...
@@ -3185,8 +3165,10 @@ var_knock_retard_max:		.block 1			; DATA XREF: ROM:F5AB↓r
 								; ROM:F5B3↓r ...
 var_knock_retard_prev2:		.block 1			; DATA XREF: ROM:F5C1↓r
 								; ROM:F60B↓w
-var_knock_cyl_idx:		.block 1			; DATA XREF: ROM:F67A↓r
+var_knock_rpm_band:		.block 1			; DATA XREF: ROM:F67A↓r
 								; ROM:F69D↓r ...
+								; Engine-speed band 0-2 (table_knock_rpm_bands), selecting
+								; the learned value in nv_table_knock_info. Not a cylinder.
 var_pw_loop_mode:		.block 1			; DATA XREF: divide_d_by_x+1460↓w
 								; divide_d_by_x+1491↓r ...
 								; Open-loop (0) vs closed-loop (0xC8) path
@@ -3199,8 +3181,11 @@ var_pw_loop_mode:		.block 1			; DATA XREF: divide_d_by_x+1460↓w
 								; fuel_calculation_system.md's "Injector
 								; PW ramp limiter" section). Also sent to
 								; CPU2 verbatim (see dmatx_pw_loop_mode).
-var_inj_pw_base:		.block 1			; DATA XREF: divide_d_by_x+1409↓r
+var_inj_pw_learned_corr:	.block 1			; DATA XREF: divide_d_by_x+1409↓r
 								; divide_d_by_x+1443↓r ...
+								; A slow learned fuel correction, stepped +0x0C/-0x02 every
+								; 488ms in closed loop only; NOT the base pulse width. What
+								; it compensates is not confirmed (canister purge fits).
 				.block 1
 unk_1C0:			.block 1			; DATA XREF: divide_d_by_x+1412↓r
 								; divide_d_by_x:loc_D9F6↓w ...
@@ -3232,19 +3217,21 @@ var_fuel_trim_slow:		.block 1			; DATA XREF: divide_d_by_x+1472↓w
 								;   8000h, swinging with every O2 crossing. This one is slower and
 								;   has its own neutral of 0CCCDh, the bias the whole PW ramp
 								;   limiter works in (reset_pw_ramp_limiter puts it back there).
-								;   Two update paths, both in update_lambda_stft:
-								;     coarse  +/- 07AEh on var_lambda_avg leaving the 4Dh..0B3h
-								;             deadband - rich adds, lean subtracts;
+								;   Two update paths, both in update_fuel_trim_slow:
+								;   coarse  +/- 07AEh on var_lambda_avg leaving the 4Dh..0B3h
+								;           deadband - added when the short-term trim has been
+								;           adding fuel (reading lean), subtracted when rich;
 								;     fine    +/- 0010h, gated on var_adc_lambda's sign AND on the
 								;             STFT itself sitting past 85h / below 76h, i.e. it only
 								;             creeps when the short-term trim is persistently
 								;             off-centre. That is the classic long-term-trim
 								;             relationship.
 								;   Saturates at 0 and 0FFFFh rather than wrapping.
-								;   Applied as a DIVISOR on var_inj_pw_base (ramp_limit_inj_pw_simple:
-								;   unbias it into X, then divide_d_by_x), so a larger value means
-								;   less fuel - which is the right direction, since it rises when the
-								;   mixture reads rich.
+								;   Applied as a DIVISOR on var_inj_pw_learned_corr (ramp_limit_inj_pw_simple:
+								;   unbias it into X, then divide_d_by_x), so a larger value gives
+								;   a smaller resulting correction. (An earlier note said it rises
+								;   when the mixture reads rich; it rises when it reads LEAN,
+								;   because var_adc_lambda is positive for lean.)
 								;   Lives in ordinary RAM; nothing writes it to NV. Was unk_1C4.
 								; ROM:DAC1↓r ...
 								;   Earlier notes called this a carried-forward PW-scale value with "no
@@ -3256,7 +3243,7 @@ var_fuel_trim_slow:		.block 1			; DATA XREF: divide_d_by_x+1472↓w
 								;               0CCCDh-var_pw_ramp_ceiling as its divisor), and loc_DBDE reads this
 								;               variable only to ask whether it already exceeds that
 								;               ceiling.
-								;     ROM:DA0D  calc_inj_pw_base stores ramp_limit_inj_pw's returned D -
+								;     ROM:DA0D  calc_inj_pw_learned_corr stores ramp_limit_inj_pw's returned D -
 								;               the rate-limited value written back.
 								;   So the limiter clamps and rate-limits the trim; it does not repurpose
 								;   the slot. unk_1C0/unk_1C6 ARE still genuine multi-role scratch - that
@@ -3316,7 +3303,7 @@ var_adc_iscv_4:			.block 1			; DATA XREF: factory_self_test+1F2↓r
 ; short-lived instances of the same trick used for var_trim_state (see
 ; var_trim_state_alias above): unk_1CF is loaded into var_flags_4E, used as
 ; scratch for a small run of bit-tests, then committed back - once for a
-; STA/battery diagnostic latch, once for an O2-heater/lambda diagnostic
+; STA/battery diagnostic latch, once for an O2-signal/lambda diagnostic
 ; latch. Not renamed to a more meaningful name - unk_1CF's own semantics
 ; (as opposed to which variable var_flags_4E means at a given point)
 ; weren't confirmed.
@@ -3329,7 +3316,7 @@ unk_1CF:			.block 1			; DATA XREF: divide_d_by_x+1770↓r
 								; at least two other, short-lived
 								; purposes in two separate windows (a
 								; diagnostic-check latch, and an O2-
-								; heater/lambda latch) - see docs/
+								; signal/lambda latch) - see docs/
 								; fuel_calculation_system.md's "Other
 								; aliasing instances found" section. Not
 								; renamed to something more meaningful,
@@ -3374,11 +3361,11 @@ var_flags_4F_copy2:		.block 1			; DATA XREF: divide_d_by_x+D42↓r
 								; D931-E380 region, exactly parallel to
 								; var_flags_4E_copy2's role for var_flags_4E - the two
 								; are saved and restored side by side at loc_D2D2
-								; (save) and after update_ign_timing_blend (restore).
+								; (save) and after update_fuel_transient (restore).
 								; Distinct from var_flags_4F_saved, which is a separate
 								; snapshot used by copy_dma_tx.
 								; divide_d_by_x+13A1↓w
-								; Written by calc_inj_pw_base; read by loc_D2D2.
+								; Written by calc_inj_pw_learned_corr; read by loc_D2D2.
 								; Purpose not established - left named unk_
 								; deliberately per CLAUDE.md (rename only on
 								; confirmed understanding).
@@ -3421,7 +3408,7 @@ var_flags_1DC:			.block 1			; DATA XREF: divide_d_by_x:loc_C873↓r
 								;     unconditionally set by
 								;     injector_update; consumed (always
 								;     cleared) once per call in the
-								;     accel-enrichment calc at loc_CECD,
+								;     overrun-fuel calc at loc_CECD,
 								;     which first checks whether it was
 								;     the ONLY bit set (value == 2)
 								;     beforehand to detect "injector
@@ -3477,25 +3464,29 @@ dmatx_pim:			.block 2			; DATA XREF: divide_d_by_x+91D↓r
 dmatx_tha:			.block 1			; DATA XREF: ROM:FF1B↓w
 dmatx_tham:			.block 1			; DATA XREF: ROM:FF52↓w
 dmatx_battery:			.block 1			; DATA XREF: adc_handler_battery+2↓w
-dmatx_nv_trim_pim:		.block 1			; DATA XREF: copy_dma_tx:loc_F929↓w
-dmatx_cmd_startup_20E:		.block 1			; DATA XREF: copy_dma_tx+16↓w
+dmatx_nv_baro:			.block 1			; DATA XREF: copy_dma_tx:loc_F929↓w
+dmatx_cnt_startup_20E:		.block 1			; DATA XREF: copy_dma_tx+16↓w
 dmatx_cnt_unk_20F:		.block 1			; DATA XREF: copy_dma_tx+1B↓w
 dmatx_nv_trim_o2:		.block 1			; DATA XREF: copy_dma_tx:loc_F933↓w
 dmatx_lambda_state:		.block 1			; DATA XREF: copy_dma_tx+20↓w
 								; Verbatim copy of var_lambda_state (see
 								; copy_dma_tx).
-dmatx_adc_lambda:		.block 1			; DATA XREF: adc_handler_o2_heater+38↓w
+dmatx_adc_lambda:		.block 1			; DATA XREF: adc_handler_o2_signal+38↓w
 dmatx_knock_retard_info:	.block 3			; DATA XREF: copy_dma_tx+2C↓w
 								; copy_dma_tx+32↓w
-dmatx_ign_corr_cpu2:		.block 1			; DATA XREF: calc_4ms_corrections+49E↓r
+dmatx_knock_retard_applied:	.block 1			; DATA XREF: calc_4ms_corrections+49E↓r
 								; ROM:F596↓r ...
+								; Knock retard now being applied. Received by CPU2 as
+								; dmarx_knock_retard_applied.
 dmatx_obd_inj:			.block 1			; DATA XREF: ROM:DDAC↓w
 dmatx_ign_obd:			.block 1			; DATA XREF: iv6_ne_process+9A↓w
 								; iv6_ne_process+13D↓w
 dmatx_obd_iscv:			.block 1			; DATA XREF: ROM:DDB5↓w
 dmatx_obd_o2_sensor:		.block 1			; DATA XREF: divide_d_by_x:loc_D17F↓w
-dmatx_knock_retard:		.block 1			; DATA XREF: calc_4ms_corrections:loc_EEDB↓w
+dmatx_total_retard:		.block 1			; DATA XREF: calc_4ms_corrections:loc_EEDB↓w
 								; iv6_ne_process+FA↓r
+								; Sum of overrun, knock and limiter retards, 0.117 deg per
+								; count. Received by CPU2 as dmarx_total_retard.
 dmatx_pw_loop_mode:		.block 1			; DATA XREF: copy_dma_tx+38↓w
 								; = var_pw_loop_mode, see copy_dma_tx.
 dmatx_tps_delta:		.block 1
@@ -3598,17 +3589,17 @@ dmatx_selftest_unused_225:	.block 1
 								;   023Ah dmarx_max_retard_23A           <- 0161h dmatx_max_retard_161
 								;   023Bh dmarx_lambda_trim_23B          <- 0162h dmatx_lambda_trim_162
 								;   023Ch dmarx_ign_timing               <- 0163h dmatx_ign_timing
-								;   023Dh dmarx_ign_timing_fallback1     <- 0164h dmatx_ign_timing_fallback1
-								;   023Eh dmarx_ign_timing_fallback2     <- 0165h dmatx_ign_timing_fallback2
-								;   023Fh dmarx_ign_timing_unk_23F       <- 0166h dmatx_ign_timing_unk_166
+								;   023Dh dmarx_fuel_transient_rpm1      <- 0164h dmatx_fuel_transient_rpm1
+								;   023Eh dmarx_fuel_transient_rpm2      <- 0165h dmatx_fuel_transient_rpm2
+								;   023Fh dmarx_fuel_transient_unk_23F   <- 0166h dmatx_fuel_transient_unk_166
 								;   0240h dmarx_unk_240                  <- 0167h dmatx_unk_167
 								;   0241h dmarx_unk_241                  <- 0168h dmatx_unk_168
 								;   0242h dmarx_status1_242              <- 0169h dmatx_status1_169
 								;   0243h dmarx_diag_mode_243            <- 016Ah dmatx_diag_mode_16A
 								;   0244h dmarx_status2_244              <- 016Bh dmatx_status2_16B
 								;   0245h dmarx_ign_advance_hi_245       <- 016Ch dmatx_ign_advance_hi_16C
-								;   0246h dmarx_ign_retard_hi              <- 016Dh word_16D
-								;   0247h dmarx_ign_retard_lo               <- 016Eh (no symbol)
+								;   0246h dmarx_ign_cyl_advance_hi         <- 016Dh word_16D
+								;   0247h dmarx_ign_cyl_advance_lo          <- 016Eh (no symbol)
 								; ===========================================================================
 dmarx_ve_corr_map:		.block 2			; DATA XREF: divide_d_by_x+13FF↓r
 								; copy_dma_rx↓o
@@ -3641,82 +3632,52 @@ dmarx_max_retard_23A:		.block 1			; DATA XREF: ROM:F554↓r
 								; ROM:F5DD↓r ...
 dmarx_lambda_trim_23B:		.block 1			; DATA XREF: divide_d_by_x+1F45↓r
 dmarx_ign_timing:		.block 1			; DATA XREF: calc_4ms_corrections+400↓r
-dmarx_ign_timing_fallback1:	.block 1			; DATA XREF: update_ign_timing_blend+BD↓r
-dmarx_ign_timing_fallback2:	.block 1			; DATA XREF: update_ign_timing_blend+C3↓r
-dmarx_ign_timing_unk_23F:	.block 1			; DATA XREF: update_ign_timing_blend+5C↓r
-								; update_ign_timing_blend+D3↓r
-dmarx_unk_240:			.block 1			; DATA XREF: update_ign_timing_blend+56↓r
-								; update_ign_timing_blend+D9↓r
+dmarx_fuel_transient_rpm1:	.block 1			; DATA XREF: update_fuel_transient+BD↓r
+dmarx_fuel_transient_rpm2:	.block 1			; DATA XREF: update_fuel_transient+C3↓r
+dmarx_fuel_transient_unk_23F:	.block 1			; DATA XREF: update_fuel_transient+5C↓r
+								; update_fuel_transient+D3↓r
+dmarx_unk_240:			.block 1			; DATA XREF: update_fuel_transient+56↓r
+								; update_fuel_transient+D9↓r
 dmarx_unk_241:			.block 1			; DATA XREF: scale_by_dmarx_241+8↓r
-								; = CPU2's dmatx_unk_167 (0xDA offset,
-								; still unresolved on both sides): CPU2
-								; computes it as
-								; (table_C360_rpm(RPM)*table_C370_ect(ECT))
-								; /64, saturated - see that ROM's own
-								; comment. Consumed here via mult_rArX in
-								; scale_by_dmarx_241, not traced further.
+								; = CPU2's dmatx_unk_168 (0xD9 offset):
+								; table_C376_rpm(RPM) / 32, a flat table. A multiplier
+								; in the transient fuel correction, consumed via
+								; mult_rArX in scale_by_dmarx_241.
 dmarx_status1_242:		.block 1			; DATA XREF: divide_d_by_x+98B↓r
-								; Purpose unconfirmed. CPU2 writes it once, from an RPM-indexed
-								;   lookup (table_C3EE on 0471, table_C376_rpm on 9661), and CPU1
-								;   reads it at eight sites - in update_diag_obd it BIT-TESTS bits
-								;   3 and 4 (`cmpb` is a bitwise AND, opcode 0xCE). Bit 3 feeds
-								;   var_error_flags2 bit 7, which on the ST205 CPU1 becomes
-								;   diagnostic code 54; bit 4 feeds bit 2.
-								;
-								;   UNRESOLVED CONFLICT - do not build on either side of it.
-								;   Statically, the source table is flat: with the interpolator's
-								;   format now traced (word[0..1] = map_min, byte[2] = map_max,
-								;   then map_max+1 values - see gen3/session_journal.md), this
-								;   table decodes to 0x80 at 800, 2400 and 4000 rpm, so the byte
-								;   should be a constant 0x80 and neither bit 3 nor bit 4 should
-								;   ever be set. The same decode gives a proper rising curve for
-								;   the neighbouring ignition tables and reproduces a breakpoint
-								;   annotation made independently in 9661, so the format is not
-								;   in doubt.
-								;   But diagnostic code 54 is observed on the car. Note that the
-								;   NV diagnostic bytes are OR-only - the commit does
-								;   `or b, nv_diag_errors_2` and never clears - so the bit latches
-								;   once set and a single transient would be enough. Candidates:
-								;   a different CPU2 part in that car, a transient on the
-								;   inter-CPU DMA (CPU1 does no frame-integrity check on the
-								;   received block), or a setter not yet found.
+								; = CPU2's dmatx_status1_169 (0xD9 offset): a packed
+								; status byte built by CPU2's update_dmatx_status_flags.
+								; Bit meanings below are the CPU2 flags copied into it.
+								; (A long note here used to describe dmatx_unk_168, the
+								; neighbouring byte, because of an off-by-one offset.)
 								; divide_d_by_x+C86↓r ...
 								; 242.0	-
 								; 242.1	-
-								; 242.2	-
-								; 242.3	-
-								; 242.4	-
-								; 242.5	-
-								; 242.6	- Set when open	loop mode should be used
+								; 242.2 - CPU2 heartbeat (its var_flags_40.6): iv6_4ms_
+								;   process expects it to keep changing
+								; 242.3 - CPU2 var_flags_47.2 -> var_error_flags2.7
+								; 242.4 - CPU2 var_flags_47.3 -> var_error_flags2.2
+								; 242.5 - CPU2 var_enrich_flags.6
+								; 242.6 - CPU2 var_enrich_flags.5: open loop should be used
 								; 242.7	-
 								;
 dmarx_diag_mode_243:		.block 1			; DATA XREF: calc_4ms_corrections:loc_EEC7↓r
-								; = CPU2's dmatx_status1_169 (0xDA offset):
-								; a packed status snapshot, not an
-								; independently meaningful value - see
-								; that ROM's update_dmatx_status_flags for
-								; the exact bit-to-source mapping
-								; (var_flags_40.6/var_flags_47.2/.3,
-								; var_enrich_flags.5/.6, all inverted).
+								; = CPU2's dmatx_diag_mode_16A (0xD9 offset).
 dmarx_status2_244:		.block 1			; DATA XREF: factory_self_test+1EB↓r
-								; READ-ONLY in this file: read by loc_E2F3, with
-								; no bit- or byte-level write site found here -
-								; so it holds whatever clear_variables left (0)
-								; unless something writes it by a path this
-								; sweep missed.
+								; = CPU2's dmatx_status2_16B (0xD9 offset): a packed
+								; snapshot of var_input_bits.5/.6/.7, PORTC.7 and
+								; PORTD_ASRIN.5 - see CPU2's update_dmatx_status_flags.
 dmarx_ign_advance_hi_245:	.block 1			; DATA XREF: factory_self_test+1E4↓r
-								; = CPU2's dmatx_status2_16B (0xDA offset):
-								; same packed-snapshot pattern as
-								; dmarx_diag_mode_243 above (var_input_bits.
-								; 5/.6/.7, PORTC.7, PORTD_ASRIN.5, all
-								; inverted) - see CPU2's
-								; update_dmatx_status_flags.
-dmarx_ign_retard_hi:		.block 1			; DATA XREF: iv6_ne_process+123↓r
-dmarx_ign_retard_lo:		.block 1			; DATA XREF: divide_d_by_x+DA↓o
+								; = CPU2's dmatx_ign_advance_hi_16C (0xD9 offset),
+								; written there as a constant by factory_selfcheck.
+dmarx_ign_cyl_advance_hi:	.block 1			; DATA XREF: iv6_ne_process+123↓r
+								; ADDED to the ignition angle, so extra ADVANCE. _hi is used
+								; for the last cylinder (ne_count 0x30-0x35), _lo for the
+								; other three. Was dmarx_ign_retard_hi/_lo.
+dmarx_ign_cyl_advance_lo:	.block 1			; DATA XREF: divide_d_by_x+DA↓o
 								; iv6_ne_process+12B↓r
 dmarx_end:			.block 0B7h			; DATA XREF: copy_dma_rx+B↓o
 								; One past the last byte copy_dma_rx writes, and used as the loop bound
-								; (`cmp x, #dmarx_end`). The received block ends at dmarx_ign_retard_lo
+								; (`cmp x, #dmarx_end`). The received block ends at dmarx_ign_cyl_advance_lo
 								; (0247h); the bytes this spans are the stack area below stack_top.
 stack_top:			.block 1			; DATA XREF: ROM:C663↓o
 								; watchdog_kick+2D↓o ...
@@ -3800,7 +3761,7 @@ map_transient_mag:		.dw 0200h			; DATA XREF: calc_transient_terms:loc_E787↓o
 								; rows, x-axis RPM (confirmed against the XDF
 								; entry at 0xC00C - the ASM label points at the
 								; 6-byte header, the XDF at the data). Output
-								; is scaled by var_pim_trim_scale, so it lands
+								; is scaled by var_baro_scale, so it lands
 								; in the pressure domain. Values fall with RPM
 								; and rise with the other index, saturating
 								; near ~94 - consistent with "less correction
@@ -3938,10 +3899,10 @@ table_rpm_unk_C14D:		.db 60h, 80h			; DATA XREF: divide_d_by_x+5D6↓o
 				.db 06h
 
 
-table_pim_blend_seed:		.dw 0113h			; DATA XREF: update_ign_timing_blend+A↓o Its result, HALVED, is what
+table_pim_fuel_transient_seed:	.dw 0113h			; DATA XREF: update_fuel_transient+A↓o Its result, HALVED, is what
 								; Indexed by dmatx_pim via table_rD_fixed64_interpolate.
-								; Result -> var_ign_blend_hist0.
-								; update_ign_timing_blend's init path seeds all three
+								; Result -> var_fuel_transient_hist0.
+								; update_fuel_transient's init path seeds all three
 								; delay-line stages with - so this table sets the
 								; starting point the blend converges from after a
 								; reset.
@@ -3960,18 +3921,17 @@ table_pim_blend_seed:		.dw 0113h			; DATA XREF: update_ign_timing_blend+A↓o It
 				.db 80h
 
 
-table_ign_blend_weight:		.dw 0100h			; DATA XREF: update_ign_timing_blend+CB↓o
-								; The blend WEIGHT curve - the crossfade that
-								; gives update_ign_timing_blend its name.
+table_fuel_transient_weight:	.dw 0100h			; DATA XREF: update_fuel_transient+CB↓o
+								; The WEIGHT curve inside update_fuel_transient.
 								;
 								; Just two entries, 0x1A and 0x80, so it is a
 								; plain linear ramp. At loc_E92B the first
-								; timing product is interpolated through it to
+								; product is interpolated through it to
 								; yield a weight, which is then multiplied
-								; into the SECOND timing source (chosen by
+								; into the SECOND coefficient (chosen by
 								; var_diag_errors_5.0 between
 								; dmarx_unk_240 and
-								; dmarx_ign_timing_unk_23F) and saturated.
+								; dmarx_fuel_transient_unk_23F) and saturated.
 								;
 								; If 0x80 is unity in Q7 - which the value
 								; strongly suggests but nothing here proves -
@@ -3981,11 +3941,11 @@ table_ign_blend_weight:		.dw 0100h			; DATA XREF: update_ign_timing_blend+CB↓o
 				.db 80h
 
 
-table_ign_rpm_pos:		.dw 0080h			; DATA XREF: divide_d_by_x:loc_E7CD↓o
+table_fuel_transient_rpm_pos:	.dw 0080h			; DATA XREF: divide_d_by_x:loc_E7CD↓o
 								; RPM-indexed (var_rpm_x_5p12), selected when
-								; var_ign_blend_accum is NON-NEGATIVE. Its partner
-								; table_ign_rpm_neg is used when the accumulator is
-								; negative. Result -> var_ign_rpm_term.
+								; var_fuel_transient_accum is NON-NEGATIVE. Its partner
+								; table_fuel_transient_rpm_neg is used when the accumulator is
+								; negative. Result -> var_fuel_transient_rpm_term.
 				.db 06h				; 7 entries
 				.db 47h
 				.db 47h
@@ -3996,12 +3956,12 @@ table_ign_rpm_pos:		.dw 0080h			; DATA XREF: divide_d_by_x:loc_E7CD↓o
 				.db 30h
 
 
-table_ign_rpm_neg:		.dw 0080h			; DATA XREF: divide_d_by_x+223A↓o
+table_fuel_transient_rpm_neg:	.dw 0080h			; DATA XREF: divide_d_by_x+223A↓o
 								; Indexed by var_rpm_x_5p12 via table_rD_fixed64_interpolate.
-								; Result -> var_ign_rpm_term.
-								; Result -> var_ign_rpm_term.
+								; Result -> var_fuel_transient_rpm_term.
+								; Result -> var_fuel_transient_rpm_term.
 								; RPM-indexed, the NEGATIVE-accumulator counterpart of
-								; table_ign_rpm_pos - see that table.
+								; table_fuel_transient_rpm_pos - see that table.
 				.db 06h				; 7 entries
 				.db 42h
 				.db 42h
@@ -4016,7 +3976,7 @@ table_ect_C17C:			.db 1Fh, 0C0h			; DATA XREF: divide_d_by_x+2252↓o
 								; ECT-indexed - the table_ect_* interpolators load
 								; var_ect themselves, so no index appears at the
 								; call site. One of the two ECT terms summed into
-								; var_ign_ect_term on update_ign_timing_blend's
+								; var_fuel_transient_ect_term on update_fuel_transient's
 								; init path; the other is table_ect_C185.
 				.db 30h
 				.db 30h
@@ -4032,7 +3992,7 @@ table_ect_C185:			.db 1Fh, 0C0h			; DATA XREF: divide_d_by_x+2248↓o
 								; var_ect themselves, so no index appears at the
 								; call site. Scaled through scale_by_nv_trim_o2
 								; before being added to table_ect_C17C's result to
-								; seed var_ign_ect_term.
+								; seed var_fuel_transient_ect_term.
 				.db 00h
 				.db 00h
 				.db 00h
@@ -4046,7 +4006,7 @@ table_ect_C18E:			.db 0Eh				; DATA XREF: divide_d_by_x:loc_E7FD↓o
 								; ECT-indexed - the table_ect_* interpolators load
 								; var_ect themselves, so no index appears at the
 								; call site. Result -> var_temp_w in the
-								; ignition-blend chain at loc_E7FD.
+								; transient fuel chain at loc_E7FD.
 				.db 1Fh, 80h
 				.db 3Eh, 80h
 				.db 5Dh, 60h
@@ -4061,7 +4021,7 @@ table_ect_C19F:			.db 0Eh				; DATA XREF: divide_d_by_x+227F↓o
 								; ECT-indexed - the table_ect_* interpolators load
 								; var_ect themselves, so no index appears at the
 								; call site. Read immediately after
-								; var_ign_blend_pos is stored, in the same blend
+								; var_fuel_transient_pos is stored, in the same blend
 								; chain.
 				.db 1Fh, 6Ch
 				.db 3Eh, 6Ah
@@ -4112,7 +4072,7 @@ table_ect_unk_C1D8:		.db 06h				; DATA XREF: injector_warmup:loc_CD7E↓o
 								; ECT-indexed - the table_ect_* interpolators load
 								; var_ect themselves, so no index appears at the
 								; call site. Read at loc_CD7E in the injector
-								; cold-start / warm-up path.
+								; warm-up path.
 				.db 038, 000
 				.db 081, 000
 				.db 134, 000
@@ -4180,7 +4140,7 @@ table_tps_unk_C200:		.db 06h				; DATA XREF: divide_d_by_x+85A↓o
 table_overrun_fuel_mult:	.db 08h				; DATA XREF: divide_d_by_x+928↓o
 								; RPM-indexed; the result becomes
 								; var_overrun_fuel_mult, the decaying multiplier that
-								; scales acceleration enrichment (see loc_CECD).
+								; scales the overrun fuel reduction (see loc_CECD).
 				.db 28h, 40h
 				.db 3Ch, 73h
 				.db 50h, 7Fh
@@ -4188,9 +4148,9 @@ table_overrun_fuel_mult:	.db 08h				; DATA XREF: divide_d_by_x+928↓o
 				.db 78h, 7Fh
 
 
-table_accel_enrich_tps:		.db 12h				; DATA XREF: divide_d_by_x+934↓o
+table_overrun_fuel_reduction_tps:	.db 12h			; DATA XREF: divide_d_by_x+934↓o
 								; Indexed by var_tps via table_rA_pair_interpolate.
-								; Result -> var_accel_enrich.
+								; Result -> var_overrun_fuel_reduction.
 				.db 0Ah, 0FDh
 				.db 14h, 0FDh
 				.db 1Fh, 0FDh
@@ -4245,10 +4205,10 @@ table_rpm_unk_C242:		.db 6Ch, 0A1h
 				.db  61h ; a
 
 
-table_adc_lambda_C249:		.db 09h, 09h, 06h, 10h,	0Bh	; DATA XREF: adc_handler_o2_heater+E↓o
+table_adc_lambda_C249:		.db 09h, 09h, 06h, 10h,	0Bh	; DATA XREF: adc_handler_o2_signal+E↓o
 								; Indexed by var_adc_lambda. Walked with pointer
 								; arithmetic rather than an interpolate call, and
-								; selected against var_flags_4E.2 in the O2-heater
+								; selected against var_flags_46.2 in the O2 signal
 								; path at loc_FC66.
 				.db 0FEh, 0FEh,	0FEh, 0FEh, 0FEh
 
@@ -4297,7 +4257,7 @@ table_dwell_battery:		.db 08h				; DATA XREF: calc_4ms_corrections:loc_EA2D↓o
 table_dwell_rpm:		.db 08h				; DATA XREF: calc_4ms_corrections+16↓o
 								; RPM-indexed dwell factor. Multiplied by
 								; table_dwell_battery's result and divided by 32
-								; to give var_ign_dwell_offset - see loc_EA2D.
+								; to give var_ign_dwell - see loc_EA2D.
 				.db 0Ah, 0FFh
 				.db 20h, 0CBh
 				.db 3Ch, 0A1h
@@ -4305,9 +4265,9 @@ table_dwell_rpm:		.db 08h				; DATA XREF: calc_4ms_corrections+16↓o
 				.db 0A0h, 7Eh
 
 
-table_dwell_min_rpm:		.db 04h				; DATA XREF: calc_4ms_corrections+24↓o
-								; RPM-indexed minimum dwell, stored straight to
-								; var_ign_dwell_min at loc_EA2D.
+table_ign_off_time_min_rpm:	.db 04h				; DATA XREF: calc_4ms_corrections+24↓o
+								; RPM-indexed minimum coil OFF time, stored straight to
+								; var_ign_off_time_min at loc_EA2D.
 				.db 28h, 0FAh
 				.db 50h, 7Dh
 				.db 0A0h, 5Eh
@@ -4387,11 +4347,11 @@ table_gearing_unk_C2CD:		.db 1Ah, 80h			; DATA XREF: calc_4ms_corrections+9E↓o
 				.db 0C8h
 
 
-table_idle_ramp_from_knock:	.db 56h, 80h			; DATA XREF: calc_ign_timing_min+6↓o
-								; Indexed by var_ign_knock_retard_base via table_rB_fixed_32_interpolate.
+table_idle_ramp_from_knock:	.db 56h, 80h			; DATA XREF: calc_ign_transient_limit+6↓o
+								; Indexed by var_ign_base_advance via table_rB_fixed_32_interpolate.
 								; Result -> var_idle_timing_ramp.
 								; Result -> var_idle_timing_ramp.
-								; Indexed by var_ign_knock_retard_base; the result
+								; Indexed by var_ign_base_advance; the result
 								; becomes var_idle_timing_ramp. So the idle timing ramp
 								; is derived from how much knock retard is in force -
 								; more retard, different idle ramp.
@@ -4399,7 +4359,7 @@ table_idle_ramp_from_knock:	.db 56h, 80h			; DATA XREF: calc_ign_timing_min+6↓
 				.db 95h
 
 
-table_unk_C2DB:			.db 00h, 80h			; DATA XREF: calc_ign_timing_min:loc_EBBC↓o
+table_unk_C2DB:			.db 00h, 80h			; DATA XREF: calc_ign_transient_limit:loc_EBBC↓o
 								; First of a pair read at loc_EBBC - its result is
 								; pushed before a second table is read, so the two
 								; are combined. Purpose not established.
@@ -4420,12 +4380,12 @@ table_gear_correction:		.db 1Ah, 80h			; DATA XREF: calc_4ms_corrections:loc_EB0
 				.db 06h, 0Ah, 19h, 25h,	25h
 
 
-table_unk_C2EE:			.db  4Fh ; O			; DATA XREF: calc_ign_timing_min+6C↓o
+table_unk_C2EE:			.db  4Fh ; O			; DATA XREF: calc_ign_transient_limit+6C↓o
 								; Indexed by var_tps via table_rB_fixed4_interpolate.
 				.db  40h ; @
 				.db  80h ; Ç
 				.db  00h
-								; Lookup table used by calc_ign_timing_min
+								; Lookup table used by calc_ign_transient_limit
 								; (itself still on the "renamed but not
 								; commented" pending list) - real-world
 								; meaning of these 4 bytes not traced.
@@ -4445,8 +4405,8 @@ table_ign_corr_rpm:		.db  20h			; DATA XREF: calc_4ms_corrections+32↓o
 								; further.
 
 ;2-D Table
-table_overrun_advance:		.db  04h			; DATA XREF: calc_4ms_corrections+69↓o
-								; RPM-indexed; the result becomes var_overrun_advance,
+table_overrun_retard:		.db  04h			; DATA XREF: calc_4ms_corrections+69↓o
+								; RPM-indexed; the result becomes var_overrun_retard,
 								; the ignition advance applied during overrun.
 								; (04h + 2) / 2	= 3 entries
 				.db  28h ; (
@@ -4631,21 +4591,22 @@ table_knock_retard_step:	.db 02h, 04h, 06h		; DATA XREF: ROM:F583↓t
 								; bits of var_knock_info (the decoded knock
 								; level). Reached as table_knock_retard_step-1
 								; plus the level, so level 0 is not a valid entry.
-								; Doubled while var_knock_event_cnt is low - see
+								; 0.117 deg per count. Doubled if the engine also
+								; knocked within the last few combustions - see
 								; loc_F57C.
 table_knock_retard_inc:		.db  01h			; DATA XREF: ROM:F67D↓o
-								; Per-cylinder knock retard increment, indexed by
-								; var_knock_cyl_idx with pointer arithmetic (add
-								; y, a). The value is added to the previous retard
-								; and clamped at 0xAB.
+								; Step by which the learned knock value RISES (allowing
+								; more advance) when there has been little knock, indexed
+								; by var_knock_rpm_band with pointer arithmetic (add
+								; y, a). Clamped at 0xAB.
 				.db  01h
 				.db  02h
 
 
 table_knock_rpm_bands:		.db 70h, 0C0h			; DATA XREF: ROM:loc_F6A3↓o
-								; Per-cylinder knock RPM bands, indexed by
-								; var_knock_cyl_idx doubled (two bytes per
-								; cylinder).
+								; RPM bands for the knock learning, indexed by the
+								; current var_knock_rpm_band doubled: two limits per
+								; band, which gives hysteresis between bands.
 				.db 68h, 0C0h			; 2800,	4800
 				.db 68h, 0B8h			; 2600,	4800
 								; 2600,	4600
@@ -4675,15 +4636,15 @@ nv_98_limits:			.db 64h, 37h			; DATA XREF: adc_handler_pim+98↓o
 								; with calc_4ms_corrections storing the clamped B straight into
 								; var_ign_advance_trim at loc_EDC1.
 								; It was the only unnamed entry in an otherwise named run of limit pairs
-								; (nv_96_limits, inj_pw_limits, nv_98_limits, HERE, inj_pw_base_limits,
+								; (nv_96_limits, inj_pw_limits, nv_98_limits, HERE, inj_pw_learned_corr_limits,
 								; idle_trim_limits, pim_adc_limits), which is what identifies it - the
 								; convention, the neighbours and the call idiom all agree.
 ign_advance_trim_limits:	.db 88h, 2Ah			; DATA XREF: calc_4ms_corrections:loc_EDC1↓o
 								; calc_4ms_corrections+3A2↓t
-inj_pw_base_limits:		.dw 0500h, 0000h		; DATA XREF: divide_d_by_x:loc_DA45↓o
-								; The [0, 0500h] clamp applied to var_inj_pw_base. Named for WHAT IT CLAMPS
+inj_pw_learned_corr_limits:	.dw 0500h, 0000h		; DATA XREF: divide_d_by_x:loc_DA45↓o
+								; The [0, 0500h] clamp applied to var_inj_pw_learned_corr. Named for WHAT IT CLAMPS
 								; rather than for an address: 9651 called this ram_1BE_limits after
-								; var_inj_pw_base's address there (01BEh), but the same variable sits at
+								; var_inj_pw_learned_corr's address there (01BEh), but the same variable sits at
 								; 01B6h in 0461, so the address-stamped form needs adapting on every port
 								; and rom_port refused to - it cannot justify a RAM address embedded in a
 								; name. This form ports verbatim.
@@ -4743,8 +4704,8 @@ clamp_rB:							; CODE XREF: divide_d_by_x+AD3↓p
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
-clamp_rD:							; CODE XREF: update_ign_timing_blend+42↓p
-								; update_ign_timing_blend+88↓p
+clamp_rD:							; CODE XREF: update_fuel_transient+42↓p
+								; update_fuel_transient+88↓p
 								; DATA XREF: ...
 ; Clamp D (16-bit) against limits at Y[0..1] (min, max).
 ; On entry: Y = pointer to [min (1 byte), max (1 byte)]
@@ -4845,7 +4806,7 @@ table_rpm_pair_interpolate:					; CODE XREF: divide_d_by_x+92B↓p
 
 
 table_pair_interpolate:						; CODE XREF: divide_d_by_x+85F↓p
-								; update_ign_timing_blend+186↓p ...
+								; update_fuel_transient+186↓p ...
 ; 1D piecewise linear interpolation over a table of [x,y] byte pairs.
 ; On entry: Y = table pointer, D = input (A = x_in, B = 0)
 				mov	d, x			; Preserve D (x_in) in X
@@ -4985,7 +4946,7 @@ table_rD_fixed128_interpolate:					; CODE XREF: check_boost_limit+5↓p
 ; Attributes: noreturn
 
 table_rD_fixed64_interpolate:					; CODE XREF: divide_d_by_x+223F↓p
-								; update_ign_timing_blend+D↓p
+								; update_fuel_transient+D↓p
 ; Pre-scale D: each shr halves the effective step size
 				shr	d			; D >>= 1 (64 D-units per step after this)
 
@@ -5028,7 +4989,7 @@ table_rD_fixed4_interpolate:
 ; Writes: (none)
 ; Calls: table_rD_clamp
 ; ---------------------------------------------------------------------------
-table_rD_fixed2_interpolate:					; CODE XREF: update_ign_timing_blend+CE↓p
+table_rD_fixed2_interpolate:					; CODE XREF: update_fuel_transient+CE↓p
 				shl	d			; D <<= 1 (fall through to table_rD_fixed_interpolate)
 
 table_rD_fixed_interpolate:					; CODE XREF: j_table_rD_fixed_interpolate↑j
@@ -5058,7 +5019,7 @@ table_ect_fixed4_interpolate:					; CODE XREF: calc_ect_unk_148+3↓p
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
-table_rB_fixed4_interpolate:					; CODE XREF: calc_ign_timing_min+71↓p
+table_rB_fixed4_interpolate:					; CODE XREF: calc_ign_transient_limit+71↓p
 ; Wrapper: set scale factor A=4, then jump to generic rB fixed interpolate
 				ld	a, #04h			; A = 4 (output scale: result ranges 0..4)
 				bra	table_rB_fixed_rA_interpolate
@@ -5586,7 +5547,7 @@ divide_rD_4_saturate:						; CODE XREF: ROM:DDB2↓p
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
-divide_rD_2_saturate:						; CODE XREF: calc_ign_timing_min+22↓p
+divide_rD_2_saturate:						; CODE XREF: calc_ign_transient_limit+22↓p
 								; calc_4ms_corrections:loc_ECB5↓p ...
 				shr	d			; D >>= 1 (fall through into clamp_rD_FF - no ret here)
 ; End of function divide_rD_2_saturate
@@ -5637,7 +5598,7 @@ locret_C4E6:							; CODE XREF: clamp_rD_FF+1↑j
 ; Despite the name, var_diag_errors_5.0 isn't knock-sensor-specific - it's
 ; reused as a generic "did we take the absolute value of D" remember-bit
 ; across unrelated computations (confirmed at ramp_limit_inj_pw's loc_DBB5,
-; update_ign_timing_blend, and calc_iscv's threshold check - idle_control_system.md
+; update_fuel_transient, and calc_iscv's threshold check - idle_control_system.md
 ; previously flagged that calc_iscv site's purpose as "not fully
 ; confirmed"; this is the resolution). The pattern at each call site:
 ; compute a delta that may have underflowed (carry set), conditionally
@@ -5653,8 +5614,8 @@ locret_C4E6:							; CODE XREF: clamp_rD_FF+1↑j
 ; genuinely about the knock sensor at knock-subsystem call sites (e.g.
 ; knock_mcu_update)". There are no such call sites. All 17 calls to the
 ; two functions come from calc_dmatx_pim, no_enrichment, ramp_limit_inj_pw,
-; ramp_limit_inj_pw_simple, update_ign_timing_blend and calc_iscv -
-; manifold pressure, fuel, ignition and idle. knock_mcu_update calls
+; ramp_limit_inj_pw_simple, update_fuel_transient and calc_iscv -
+; manifold pressure, fuel and idle. knock_mcu_update calls
 ; neither. The knock association was entirely in the names, which is why
 ; they have now been changed: set_knock_sensor_err_flag -> negate_rD_mark
 ; and check_knock_sensor_err_flag -> negate_rD_if_marked, matching the
@@ -5860,13 +5821,13 @@ loc_C534:							; CODE XREF: mult_rDrX+27↑j
 
 
 ; ---------------------------------------------------------------------------
-; scale_d_by_a_frac: guarded fixed-point scale, called only from update_ign_timing_blend's
-; ignition-timing blend.
+; scale_d_by_a_frac: guarded fixed-point scale, called only from
+; update_fuel_transient.
 ;
 ; Acts as a sentinel check: A must hold exactly 0xF8 for the scaling path to
 ; run. Any other value returns the saturated constant 0x7FFF instead, so an
-; unexpected selector cannot feed a garbage scale factor into the timing
-; blend - it fails to a fixed maximum rather than silently mis-scaling.
+; unexpected selector cannot feed a garbage scale factor into the fuel
+; correction - it fails to a fixed maximum rather than silently mis-scaling.
 ;
 ; Inputs
 ;    A - selector; must be 0xF8 to take the scaling path.
@@ -5877,12 +5838,12 @@ loc_C534:							; CODE XREF: mult_rDrX+27↑j
 ;    D - X shifted left 4 (and further processed below) on the 0xF8 path;
 ;        otherwise the constant 0x7FFF.
 ;
-; NOT fully traced: the tail past the shifts, which is part of the update_ign_timing_blend
+; NOT fully traced: the tail past the shifts, which is part of the update_fuel_transient
 ; middle-blend arithmetic still flagged as unconfirmed in that function's
 ; own header.
 ; ---------------------------------------------------------------------------
 
-scale_d_by_a_frac:						; CODE XREF: update_ign_timing_blend+19A↓p
+scale_d_by_a_frac:						; CODE XREF: update_fuel_transient+19A↓p
 				mov	x, d
 				cmpb	a, #0F8h
 				beq	loc_C542
@@ -6298,7 +6259,7 @@ reset_vector:							; DATA XREF: ROM:FFFE↓o
 				clr	b
 				st	d, IRQL			; Clear all interrupt latches
 				st	d, IMASK		; Mask all interrupts
-				setb	bit3, DOUT		; DOUT.3 high (injector enable / ISC relay)
+				setb	bit3, DOUT		; DOUT.3 high (looks like CPU2's reset line - inferred)
 				ld	s, #stack_top		; Initialise stack pointer
 
 ; Phase 2a: Zero-fill byte RAM (var_flags_40..clear_vars_end)
@@ -6313,12 +6274,12 @@ loc_C66B:							; CODE XREF: divide_d_by_x+D4↓j
 				cmp	y, #clear_vars_end	; Reached end of byte region?
 				ble	loc_C66B		; No: continue
 
-; Phase 2b: Zero-fill word RAM (var_diag_errors_4..dmarx_ign_retard_lo)
+; Phase 2b: Zero-fill word RAM (var_diag_errors_4..dmarx_ign_cyl_advance_lo)
 				ld	y, #var_diag_errors_4	; Y = start of word RAM region (D=0x0000)
 
 loc_C674:							; CODE XREF: divide_d_by_x+DD↓j
 				st	d, [y]			; Zero word at Y; Y auto-increments by 2
-				cmp	y, #dmarx_ign_retard_lo	; Reached end of word region?
+				cmp	y, #dmarx_ign_cyl_advance_lo	; Reached end of word region?
 				ble	loc_C674		; No: continue
 
 
@@ -6363,18 +6324,18 @@ loc_C67A:							; CODE XREF: watchdog_kick+43↓j
 				ld	a, #0F4h
 				st	a, var_asr0n_shadow_1DD
 
-; Ignition defaults: force limp mode, set safe timing limits
-				setb	bit2, var_ignition_flags ; Set limp/fault mode (cleared when running)
+; Ignition defaults: direct NE-pulse switching, open timing limits
+				setb	bit2, var_ignition_flags ; Coil switched directly from NE pulses until running
 				ld	a, #0FEh
 				st	a, var_ign_advance_max	; Max advance = 0xFE (wide open)
 				ld	a, #0FFh
 				st	a, var_limiter_ign_ramp
 				ld	a, #0FFh
-				st	a, var_ign_timing_min	; Min timing limit = 0xFF (no minimum yet)
+				st	a, var_ign_transient_limit	; Min timing limit = 0xFF (no minimum yet)
 				st	a, var_idle_timing_ramp
-				st	a, var_ign_min_cand
+				st	a, var_ign_transient_limit_cand
 				ld	a, #80h
-				st	a, var_open_loop_ign_corr
+				st	a, var_ign_ect_corr
 				dec	diag_code_index		; Initialise diagnostic code index
 				ld	a, #0FFh
 				st	a, var_cnt_187
@@ -6631,7 +6592,7 @@ loc_C806:							; CODE XREF: divide_d_by_x:loc_C801↑j
 ;
 ; Reads: var_flags_40
 ; Writes: var_nv_valid, var_nv_tps, var_nv_trac_tps, var_nv_idle_trim,
-;   var_nv_trim_unk_96, var_nv_trim_unk_98, var_idle_trim, var_diag_errors_4,
+;   var_nv_trim_unk_96, var_nv_baro, var_idle_trim, var_diag_errors_4,
 ;   var_diag_errors_5, var_error_flags1, var_error_flags2, var_flags_42,
 ;   var_flags_4D, nv_diag_errors_1/2/3, nv_table_knock_info, var_idle_trim_flags, var_crank_cnt
 ; ---------------------------------------------------------------------------
@@ -6670,7 +6631,7 @@ loc_C82D:							; CODE XREF: clear_nv_ram+29↓j
 				ld	d, #50AFh
 
 loc_C841:							; CODE XREF: clear_nv_ram+33↑j
-				st	d, var_nv_trim_unk_98
+				st	d, var_nv_baro
 				ld	d, #6699h		; 99h =	66h ^ 0FFh
 				st	d, var_nv_idle_trim
 				st	a, var_idle_trim
@@ -6764,17 +6725,17 @@ loc_C8B7:							; CODE XREF: divide_d_by_x+317↑j
 ; ---------------------------------------------------------------------------
 ; calc_rpm: compute var_rpm_x_5p12 from var_ne_sum3
 ;
-; Input:  var_ne_sum3 = sum of 3 consecutive NE periods (4 us units)
+; Input:  var_ne_sum3 = time for 180 crank degrees (4 us units)
 ;         A = caller-supplied count (normally 0; used to pass ne_sum3 scaling)
 ;
 ; Output: D = var_rpm_x_5p12 = RPM * 5.12 (16-bit)
 ;
 ; Formula:
-;   24 NE pulses per revolution (4 cylinders x 6 pulses each)
-;   var_ne_sum3 covers 3 pulses = 3/24 = 1/8 revolution
-;   Period for 1 rev (us) = var_ne_sum3 * 4 * 8 = var_ne_sum3 * 32
-;   RPM = 60,000,000 / (var_ne_sum3 * 32) = 1,875,000 / var_ne_sum3
-;   RPM * 5.12 = 9,600,000 / var_ne_sum3
+;   24 NE pulses per engine cycle (720 deg), so 30 crank deg per pulse
+;   var_ne_sum3 is three periods of two pulses each = 180 deg = 1/2 revolution
+;   Period for 1 rev (us) = var_ne_sum3 * 4 * 2 = var_ne_sum3 * 8
+;   RPM = 60,000,000 / (var_ne_sum3 * 8) = 7,500,000 / var_ne_sum3
+;   RPM * 5.12 = 38,400,000 / var_ne_sum3
 ;
 ; Example values:
 ;    750 RPM: var_ne_sum3 = 2500,  var_rpm_x_5p12 = 3840
@@ -6802,7 +6763,7 @@ loc_C8B7:							; CODE XREF: divide_d_by_x+317↑j
 ; Calls: table_advance_y_to_entry
 ; ---------------------------------------------------------------------------
 calc_rpm:							; CODE XREF: divide_d_by_x+31A↑p
-								; calc_ign_timing_min+16↓p
+								; calc_ign_transient_limit+16↓p
 				ld	d, var_ne_sum3		; D = sum of 3 NE periods (4 us units)
 				cmp	a, #03h			; Is high byte >= 3 (ne_sum3 >= 0x0300 = 768)?
 				bcc	loc_C8C9		; Yes: ne_sum3 is large enough, proceed
@@ -7133,7 +7094,7 @@ locret_C9D9:							; CODE XREF: update_tps_closed_ref+3C↑j
 ;     elsewhere as "boost limit exceeded" - not clear if this is the same
 ;     condition or bit reuse).
 ;
-;     Then calls apply_enrich_and_trims (fuel enrichment scaling), calc_dmatx_pim, validate_nv_trim_pim
+;     Then calls apply_enrich_and_trims (fuel enrichment scaling), calc_dmatx_pim, validate_nv_baro
 ;     and validate_nv_trim_o2 (NV trim validation, see below) - only validate_nv_trim_o2 has
 ;     been deep-dived.
 ;  2) (CA3D-CAE2) Overrun/deceleration fuel-cut decision feeding
@@ -7218,7 +7179,7 @@ loc_CA1B:							; CODE XREF: divide_d_by_x:loc_C9FF↑j
 
 				jsr	calc_dmatx_pim
 
-				jsr	validate_nv_trim_pim
+				jsr	validate_nv_baro
 
 				jsr	validate_nv_trim_o2
 
@@ -8003,10 +7964,11 @@ loc_CD33:							; CODE XREF: divide_d_by_x+783↑j
 
 
 ; ---------------------------------------------------------------------------
-; injector_cold_start: fire a cold-start/cranking injection pulse
+; injector_prime_warm: one priming shot for an engine ABOVE 41 deg C
 ;
-; Called from iv6_ne_process on every NE pulse during startup.
-; Issues a single batch injection pulse under cold or cranking conditions.
+; Called from iv6_ne_process on every NE pulse; acts once, as cranking begins.
+; Below 41 deg C it does nothing (a cold engine is primed elsewhere, from the
+; cranking pulse-width table). Was injector_cold_start.
 ;
 ; Gates (all must pass):
 ;   var_flags_42.4 = 0 (private one-shot self-lock, `tbs`-armed on this
@@ -8016,15 +7978,14 @@ loc_CD33:							; CODE XREF: divide_d_by_x+783↑j
 ;   var_flags_46.0 = 1 ("RPM low" flag: RPM has not yet risen past the
 ;     200-400rpm hysteresis band, i.e. still cranking/just caught)
 ;   var_flags_40.1 = 0 (startup injection not yet done this cycle)
-;   ECT > 0xB3 (coldant < 41 deg: skip - not cold enough)
+;   ECT >= 0xB3 (coolant below 41 deg: skip)
 ;
-; Two paths based on ECT:
-;   ECT < 0xF5C0 (coolant < 120 deg): cold start path
-;     Additional gate: THA < 0xE0 (intake air < 76 deg)
-;     PW = 0x09C4 (2500 counts = 10ms) if ECT < 0xDC (coolant < 71 deg)
-;     PW = 0x04E2 (1250 counts = 5ms) otherwise (warm start)
-;   ECT >= 0xF5C0 (engine warm): only inject if starter running > 0x3D * 4ms = 244ms
-;     PW = 0x04E2 (5ms) in this case
+;   THA < 0xE0 (intake air < 76 deg)
+;   PW = 0x09C4 (2500 counts = 10ms) if ECT < 0xDC (coolant < 71 deg)
+;   PW = 0x04E2 (1250 counts = 5ms) otherwise
+;   ECT >= 0xF5C0 (coolant >= 120 deg): also needs the starter to have been
+;     running for 0x3D * 4ms = 244ms
+;     (PW is then the 5ms value)
 ;
 ; After injection: sets var_flags_40.1 to prevent re-triggering this cycle.
 ; ---------------------------------------------------------------------------
@@ -8034,7 +7995,7 @@ loc_CD33:							; CODE XREF: divide_d_by_x+783↑j
 ; Writes: var_flags_40, var_flags_42
 ; Calls: injectors_batch_update
 ; ---------------------------------------------------------------------------
-injector_cold_start:						; CODE XREF: iv6_ne_process↓p
+injector_prime_warm:						; CODE XREF: iv6_ne_process↓p
 				tbs	bit4, var_flags_42	; Self-lock: was this already run this power cycle?
 				bne	locret_CD65		; Yes (bit was set): skip
 
@@ -8042,41 +8003,41 @@ injector_cold_start:						; CODE XREF: iv6_ne_process↓p
 				tbbs	bit1, var_flags_40, loc_CD63 ; Already injected this startup: skip
 
 				cmp	#0B3h, var_ect		; ECT < 0xB3 (coolant < 41 deg)?
-				bcs	locret_CD65		; Yes: not cold enough for cold-start injection
+				bcs	locret_CD65		; Yes: too cold for this shot, skip
 
 				ld	d, var_ect
 				cmp	d, #0F5C0h		; ECT >= 0xF5C0 (coolant >= 120 deg)?
-				bcs	loc_CD50		; No: cold start path
+				bcs	loc_CD50		; No: no starter-time condition
 
-; Warm engine path: only inject if starter has been running a while
+; Very hot engine: only inject if starter has been running a while
 				cmp	#3Dh, var_4ms_cnt_starter ; Starter running > 244ms?
 				bcs	locret_CD65		; No: skip
 
 
-loc_CD50:							; CODE XREF: injector_cold_start+14↑j
-; Cold start path: check intake air temperature
+loc_CD50:							; CODE XREF: injector_prime_warm+14↑j
+; Check intake air temperature
 				cmp	#0E0h, var_tha		; THA >= 0xE0 (intake air >= 76 deg)?
-				bcc	locret_CD65		; Yes: too warm for cold-start pulse
+				bcc	locret_CD65		; Yes: no priming shot
 
 				ld	d, #04E2h		; Default PW: 0x04E2 = 1250 counts = 5ms
 				cmp	#0DCh, var_ect		; ECT >= 0xDC (coolant >= 71 deg)?
 				bcc	loc_CD60		; Yes: use 5ms pulse
 
-				ld	d, #09C4h		; Cold: 0x09C4 = 2500 counts = 10ms (longer cold pulse)
+				ld	d, #09C4h		; 41-71 deg: 0x09C4 = 2500 counts = 10ms
 
-loc_CD60:							; CODE XREF: injector_cold_start+26↑j
+loc_CD60:							; CODE XREF: injector_prime_warm+26↑j
 				jsr	injectors_batch_update	; Fire all 4 injectors simultaneously
 
 
-loc_CD63:							; CODE XREF: injector_cold_start+4↑j
-								; injector_cold_start+7↑j
+loc_CD63:							; CODE XREF: injector_prime_warm+4↑j
+								; injector_prime_warm+7↑j
 				setb	bit1, var_flags_40	; Mark startup injection as done for this cycle
 
-locret_CD65:							; CODE XREF: injector_cold_start+2↑j
-								; injector_cold_start+D↑j ...
+locret_CD65:							; CODE XREF: injector_prime_warm+2↑j
+								; injector_prime_warm+D↑j ...
 				ret
 
-; End of function injector_cold_start
+; End of function injector_prime_warm
 
 ; ───────────────────────────────────────────────────────────────────────────
 ; START	OF FUNCTION CHUNK FOR divide_d_by_x
@@ -8563,14 +8524,15 @@ loc_CECA:							; CODE XREF: divide_d_by_x+8F2↑j
 				st	b, var_overrun_fuel_mult
 
 ; ---------------------------------------------------------------------------
-; ACCELERATION ENRICHMENT.
+; OVERRUN / LIGHT-THROTTLE FUEL REDUCTION (previously read as acceleration
+; enrichment - the term takes fuel away).
 ;
-;   var_accel_enrich = table_accel_enrich_tps(var_tps) * var_overrun_fuel_mult
+;   var_overrun_fuel_reduction = table_overrun_fuel_reduction_tps(var_tps)
+;                                * var_overrun_fuel_mult
 ;
-; so the enrichment is a throttle-position lookup scaled by a multiplier
-; that DECAYS - the tail subtracts 0x13 from var_overrun_fuel_mult each
-; pass. That is what makes the enrichment a transient pulse that fades
-; rather than a steady offset.
+; so the reduction is a throttle-position lookup, large at small throttle and
+; zero once open, scaled by a multiplier that DECAYS - the tail subtracts 0x13
+; from var_overrun_fuel_mult each pass, so it fades out.
 ;
 ; It also consumes var_flags_1DC bit 1 under `di`/`ei`: the byte is read,
 ; bit 1 cleared, and the ORIGINAL value tested for being exactly 0x02. That
@@ -8580,11 +8542,11 @@ loc_CECA:							; CODE XREF: divide_d_by_x+8F2↑j
 loc_CECD:							; CODE XREF: divide_d_by_x+90C↑j
 								; divide_d_by_x+911↑j ...
 				ld	a, var_tps
-				ld	y, #table_accel_enrich_tps
+				ld	y, #table_overrun_fuel_reduction_tps
 				jsr	table_rA_pair_interpolate
 
 				mul	a, var_overrun_fuel_mult
-				st	a, var_accel_enrich
+				st	a, var_overrun_fuel_reduction
 				di
 				ld	a, var_flags_1DC
 				mov	a, b
@@ -9316,7 +9278,7 @@ locret_D1DC:							; CODE XREF: read_nv_afr_trim+2↑j
 ;     loc_D2D2 (injection already scheduled this cycle - same guard pattern
 ;     as calc_4ms_corrections). Otherwise a var_cnt_trim_settle readiness gate is
 ;     maintained (cleared unless var_limiter_flags upper bits are clear,
-;     var_ign_blend_out is near a fixed threshold, and dmarx_status1_242 == 0x40).
+;     var_fuel_transient_out is near a fixed threshold, and dmarx_status1_242 == 0x40).
 ;  3) (closed_loop_control, D23E-D2BC) A SECOND closed-loop lambda trim
 ;     system, distinct from the RPM/MAP-zone nv_afr_trim_base system in
 ;     calc_4ms_corrections' chunk CE6C. Gated on ECT 83-104C, off-idle,
@@ -9374,7 +9336,7 @@ loc_D213:							; CODE XREF: divide_d_by_x+C73↑j
 				and	a, #10011111b
 				bne	loc_D228
 
-				ld	d, var_ign_blend_out
+				ld	d, var_fuel_transient_out
 				cmp	d, #0FFE7h
 				blta	loc_D228
 
@@ -9547,7 +9509,7 @@ loc_D2D2:							; CODE XREF: divide_d_by_x+C75↑j
 								; divide_d_by_x+CEB↑j ...
 				jsr	calc_4ms_corrections
 
-				jsr	update_ign_timing_blend
+				jsr	update_fuel_transient
 
 				ld	a, var_flags_4E_copy2
 				st	a, var_flags_4E
@@ -9886,7 +9848,7 @@ loc_D40E:							; CODE XREF: divide_d_by_x:loc_D3C6↑j
 				bcs	loc_D434
 
 				ld	x, #6150h
-				ld	b, var_pim_trim_scale
+				ld	b, var_baro_scale
 				jsr	mult_rBrX2
 
 				tbbc	bit7, var_flags_4F, loc_D42A
@@ -10101,7 +10063,7 @@ calc_ect_unk_194:						; CODE XREF: divide_d_by_x+1DF5↓p
 
 loc_D4C6:							; CODE XREF: divide_d_by_x+E0D↑j
 								; divide_d_by_x+EEC↑j
-				jmp	calc_inj_pw_base
+				jmp	calc_inj_pw_learned_corr
 
 ; END OF FUNCTION CHUNK	FOR divide_d_by_x
 
@@ -11202,15 +11164,16 @@ loc_D92D:							; CODE XREF: calc_iscv+45E↑j
 ; *** var_trim_state, NOT flags_4E's usual "operating mode flags" meaning -
 ; *** confirmed by the write-back (loc_DC77: "ld a,var_flags_4E; st a,
 ; *** var_trim_state") and by an identical short-lived alias pattern later
-; *** (ld a,var_trim_state / st a,var_flags_4E / jsr update_lambda_stft / ld a,
+; *** (ld a,var_trim_state / st a,var_flags_4E / jsr update_fuel_trim_slow / ld a,
 ; *** var_flags_4E / st a,var_trim_state). var_flags_46 (a different
 ; *** variable) is NOT aliased and keeps its normal meaning throughout.
 ;
-; Overview: base injector pulse-width calculation and open/closed-loop path
-; selection - the core fuel-quantity computation this ROM performs each
-; 4ms tick, upstream of the per-injector dead-time/battery-voltage driver
-; logic (injector_drive, already documented in the "Injector system"
-; section of the journal).
+; Overview: calculates a slow LEARNED fuel correction (var_inj_pw_learned_corr)
+; and selects its open/closed-loop path. This was previously described as the
+; base pulse-width calculation; it is not. The base pulse width is
+; dmarx_scaled_ve x enrichments x trims x dmatx_pim. What this correction is
+; for is not confirmed - it is learned only in closed loop and its effect
+; shrinks as airflow rises, which fits canister purge.
 ;
 ; Structure:
 ;  1) (D931-D956) Entry gating using the trim_state alias: resets
@@ -11236,29 +11199,27 @@ loc_D92D:							; CODE XREF: calc_iscv+45E↑j
 ;     (overflow) output for its normal /256-scaled result at several points
 ;     via "mov" (NOTE: mov is src,dest - opposite of ld/st, easy to misread
 ;     - see docs/fuel_calculation_system.md's "mov direction" note),
-;     producing a raw candidate stored via unk_1C0/var_inj_pw_base and a
+;     producing a raw candidate stored via unk_1C0/var_inj_pw_learned_corr and a
 ;     clamp indicator var_pw_loop_mode.
 ;  4) (DA10-DA60) Every ~488ms (var_4ms_cnt_B5 >= 0x7A), nudges
-;     var_inj_pw_base by +0x0C/-0x02 based on var_lambda_integrator vs
-;     var_adc_lambda's sign, clamped via inj_pw_base_limits. In closed-loop
+;     var_inj_pw_learned_corr by +0x0C/-0x02 based on var_lambda_integrator vs
+;     var_adc_lambda's sign, clamped via inj_pw_learned_corr_limits. In closed-loop
 ;     mode (var_pw_loop_mode==0xC8) also overwrites unk_1C0 with var_adc_lambda
 ;     itself. Then calls ramp_limit_inj_pw_simple when var_adc_lambda
-;     (not var_inj_pw_base - see ramp_limit_inj_pw_simple's header) is
+;     (not var_inj_pw_learned_corr - see ramp_limit_inj_pw_simple's header) is
 ;     below 0x4D.
 ;  5) Hands off to loc_DC77 (next chunk, not deep-dived - appears to start
 ;     a new phase: restores var_flags_4F from var_flags_4F_copy3, and computes an
 ;     RPM-based flag unrelated to fuel calculation).
 ;
-; Renames: unk_1BE -> var_inj_pw_base (high confidence: the clamp table
-; inj_pw_base_limits' range [0, 0x500] matches known injector PW units
-; elsewhere in the ROM, e.g. injector_cold_start's 0x04E2/0x09C4 constants,
-; and it's the value everything else in this cluster reads/writes as "the"
-; working pulse-width). unk_1C0/1C2/1C4/1C6/1C8/1BD were NOT renamed:
+; Renames: unk_1BE -> var_inj_pw_base -> var_inj_pw_learned_corr. The first
+; name was a guess from its [0, 0x500] clamp range; the fuel chain shows it is
+; a stepped correction. unk_1C0/1C2/1C4/1C6/1C8/1BD were NOT renamed:
 ; per ramp_limit_inj_pw's full branch-by-branch trace (see its header
 ; and docs/fuel_calculation_system.md), unk_1C0/1C4/1C6 genuinely do not
 ; have single fixed identities - each gets overwritten with a different
 ; one of {fresh VE-map candidate, var_adc_lambda, the var_pw_ramp_ceiling ceiling,
-; ratio-deviation result, var_inj_pw_base} depending on which branch
+; ratio-deviation result, var_inj_pw_learned_corr} depending on which branch
 ; runs, so a clean per-variable rename would misrepresent the code.
 ;
 ; var_pw_ramp_ratio is the ramp_limit_inj_pw_simple output / ramp_limit_inj_pw's
@@ -11266,10 +11227,10 @@ loc_D92D:							; CODE XREF: calc_iscv+45E↑j
 ; comparable to PW-scale values and traced (partially) to a
 ; var_pim2/dmatx_pim-linked producer near loc_E665 (E620-E6B0) - not
 ; renamed since that producer's own logic
-; (var_pim_tps_est/var_pim_est_fast/135/var_nv_trim_unk_98) isn't traced.
+; (var_pim_tps_est/var_pim_est_fast/135/var_nv_baro) isn't traced.
 ; ---------------------------------------------------------------------------
 
-calc_inj_pw_base:						; CODE XREF: divide_d_by_x:loc_D4C6↑j
+calc_inj_pw_learned_corr:					; CODE XREF: divide_d_by_x:loc_D4C6↑j
 				clrb	bit1, var_flags_4E
 				clrb	bit7, var_flags_4E
 				ld	a, var_flags_4E
@@ -11353,7 +11314,7 @@ loc_D998:							; CODE XREF: divide_d_by_x+13F8↑j
 				st	d, var_temp_w		; var_temp_w = dmarx_ve_corr_map
 				ld	d, dmarx_ve_corr_map_tps ; CPU2's MAP+TPS bilinear VE correction
 				st	d, var_temp_7A		; var_temp_7A = dmarx_ve_corr_map_tps
-				ld	d, var_inj_pw_base	; D = current base PW (default candidate input)
+				ld	d, var_inj_pw_learned_corr	; D = current base PW (default candidate input)
 				tbbc	bit0, var_trim_state_alias, loc_D9B0
 
 				tbbc	bit3, var_trim_state_alias, loc_D9B0
@@ -11403,7 +11364,7 @@ loc_D9DA:							; CODE XREF: divide_d_by_x+1434↑j
 				push	b
 				tbbs	bit0, var_trim_state_alias, loc_D9FA
 
-				ld	d, var_inj_pw_base
+				ld	d, var_inj_pw_learned_corr
 				bra	loc_D9F6
 
 ; ───────────────────────────────────────────────────────────────────────────
@@ -11439,7 +11400,7 @@ loc_D9FA:							; CODE XREF: divide_d_by_x+1440↑j
 
 				tbbs	bit0, var_trim_state_alias, loc_DA10
 
-				st	x, var_inj_pw_base
+				st	x, var_inj_pw_learned_corr
 				setb	bit4, var_trim_state_alias
 				jsr	ramp_limit_inj_pw
 
@@ -11462,8 +11423,7 @@ loc_DA10:							; CODE XREF: divide_d_by_x+13FA↑j
 ; From there the path forks on the O2 sensor's SIGN (var_adc_lambda) and on
 ; whether var_lambda_integrator has reached its 0x76 rail, with
 ; var_pw_loop_mode's 0xC8 marking the closed-loop case. So this is where the
-; blend decides whether to move the base pulse width toward the lambda
-; feedback or hold it.
+; blend decides whether to step the learned correction or hold it.
 ; ---------------------------------------------------------------------------
 loc_DA17:							; CODE XREF: divide_d_by_x+1478↑j
 				clr	var_4ms_cnt_B5
@@ -11471,7 +11431,7 @@ loc_DA17:							; CODE XREF: divide_d_by_x+1478↑j
 
 				tbbc	bit5, var_trim_state_alias, loc_DA60
 
-				ld	d, var_inj_pw_base
+				ld	d, var_inj_pw_learned_corr
 				ld	x, var_adc_lambda
 				bmi	loc_DA39
 
@@ -11501,10 +11461,10 @@ loc_DA39:							; CODE XREF: divide_d_by_x+1489↑j
 
 loc_DA45:							; CODE XREF: divide_d_by_x+149C↑j
 								; divide_d_by_x+14A6↑j
-				ld	y, #inj_pw_base_limits
-				jsr	y + (clamp_rD -	inj_pw_base_limits)
+				ld	y, #inj_pw_learned_corr_limits
+				jsr	y + (clamp_rD -	inj_pw_learned_corr_limits)
 
-				st	d, var_inj_pw_base
+				st	d, var_inj_pw_learned_corr
 
 loc_DA4D:							; CODE XREF: divide_d_by_x+148E↑j
 								; divide_d_by_x+14A1↑j
@@ -11533,38 +11493,34 @@ loc_DA60:							; CODE XREF: divide_d_by_x+147A↑j
 
 ; ---------------------------------------------------------------------------
 ; Reads: dmarx_status1_242, var_adc_lambda, var_cnt_6A, var_flags_46,
-; var_inj_pw_base, var_pim2, var_rpm_x_5p12
+; var_inj_pw_learned_corr, var_pim2, var_rpm_x_5p12
 ; Writes: var_fuel_trim_slow, var_stft_dwell_cnt, var_lambda_avg, var_lambda_integrator,
 ;    var_trim_state_alias
 ; Calls: ramp_limit_inj_pw_simple, reset_pw_ramp_limiter, clear_trim_state_bit2,
 ;    clear_trim_state_bit0
 ; ---------------------------------------------------------------------------
 ; ---------------------------------------------------------------------------
-; update_lambda_stft (was update_lambda_stft): the O2 closed-loop controller - i.e.
-; the thing that actually drives the SHORT-TERM fuel trim.
+; update_fuel_trim_slow (was update_lambda_stft): moves a sustained bias in the
+; short-term trim into var_fuel_trim_slow.
 ;
-; This completes the fuel-trim picture: apply_enrich_and_trims is where STFT and LTFT are
-; summed and applied, closed_loop_control learns the separate cruise-only NV
-; trim, and THIS is the controller that moves var_lambda_integrator (the
-; STFT) in response to the O2 sensor.
+; It does NOT run the short-term trim itself. That controller is
+; closed_loop_CF56 to loc_D04D, which steps var_lambda_integrator on every O2
+; crossing. This routine looks at where the short-term trim has settled and
+; hands the offset over, in two sizes:
 ;
-; It is the classic **jump-and-ramp** (proportional + integral) O2 control
-; law, and both halves are visible here:
+;   COARSE (large, when the averaged trim is far off centre) - loc_DABF:
+;     var_lambda_avg >= 0xB3 -> trim high (was lean) -> += 0x07AE (saturating)
+;     var_lambda_avg <= 0x4D -> trim low (was rich)  -> -= 0x07AE (to 0)
+;     0x4E..0xB2 is a deadband: no change, the routine simply exits.
 ;
-;   JUMP (proportional, large, on a rich/lean transition) - loc_DABF:
-;     var_lambda_avg >= 0xB3  -> rich  -> var_fuel_trim_slow += 0x07AE (saturating)
-;     var_lambda_avg <= 0x4D  -> lean  -> var_fuel_trim_slow -= 0x07AE (to 0)
-;     0x4E..0xB2 is a deadband: no jump, the routine simply exits. That
-;     deadband is what stops the loop chattering around stoich.
-;
-;   RAMP (integral, small, every tick while held on one side) - loc_DB41:
-;     var_adc_lambda positive -> var_fuel_trim_slow += 0x0010
-;     var_adc_lambda negative -> var_fuel_trim_slow -= 0x0010
+;   FINE (small, every tick while held on one side) - loc_DB41:
+;     var_adc_lambda positive (lean) -> var_fuel_trim_slow += 0x0010
+;     var_adc_lambda negative (rich) -> var_fuel_trim_slow -= 0x0010
 ;     each further gated on var_lambda_integrator not already being past
 ;     its 0x85 / 0x76 limit, so the ramp stops at the rails.
 ;
-; Alongside the jump it steps the integrator itself in the corresponding
-; direction by 0x0F5C, clamped to 0x1A00 (rich rail) / 0xE600 (lean rail),
+; Alongside the coarse step it moves the integrator back TOWARDS centre by
+; 0x0F5C, clamped to 0x1A00 / 0xE600, so the total trim is not doubled,
 ; and steps var_lambda_avg by 0x0F with clamps 0x1A / 0xE6. Note those
 ; clamp pairs are the same numbers scaled by 256, so var_lambda_avg tracks
 ; the integrator's high byte - the two are deliberately kept in step rather
@@ -11580,18 +11536,18 @@ loc_DA60:							; CODE XREF: divide_d_by_x+147A↑j
 ; NOTE ON var_trim_state: this whole body runs against
 ; var_trim_state_alias, the deliberate aliasing of var_flags_4E onto
 ; var_trim_state - see that alias's declaration and the header above
-; calc_inj_pw_base. Bits 0/1/2/3/5/6/7 read here are var_trim_state's, not
+; calc_inj_pw_learned_corr. Bits 0/1/2/3/5/6/7 read here are var_trim_state's, not
 ; var_flags_4E's.
 ;
 ; Reads: var_rpm_x_5p12, var_pim2, var_flags_46, var_adc_lambda,
-;   var_lambda_avg, var_inj_pw_base, var_cnt_6A, dmarx_status1_242,
+;   var_lambda_avg, var_inj_pw_learned_corr, var_cnt_6A, dmarx_status1_242,
 ;   var_stft_dwell_cnt
 ; Writes: var_lambda_integrator, var_lambda_avg, var_fuel_trim_slow,
 ;   var_trim_state_alias, var_stft_dwell_cnt
 ; Calls: ramp_limit_inj_pw_simple, reset_pw_ramp_limiter, clear_trim_state_bit2, clear_trim_state_bit0
 ; ---------------------------------------------------------------------------
 
-update_lambda_stft:						; CODE XREF: divide_d_by_x+1DFD↓p
+update_fuel_trim_slow:						; CODE XREF: divide_d_by_x+1DFD↓p
 				cmp	#14h, var_rpm_x_5p12
 				bcc	loc_DA70
 
@@ -11634,7 +11590,7 @@ loc_DA7C:							; CODE XREF: ROM:loc_DA72↑j
 
 loc_DA94:							; CODE XREF: ROM:DA85↑j
 								; ROM:DA8A↑j ...
-				ld	d, var_inj_pw_base
+				ld	d, var_inj_pw_learned_corr
 				cmp	d, #0080h
 				bcc	loc_DAAD
 
@@ -11819,7 +11775,7 @@ loc_DB57:							; CODE XREF: ROM:DB46↑j
 loc_DB66:							; CODE XREF: ROM:DB4B↑j
 								; ROM:DB50↑j ...
 				st	d, var_fuel_trim_slow
-				ld	d, var_inj_pw_base
+				ld	d, var_inj_pw_learned_corr
 				cmp	d, #004Dh
 				bcs	locret_DB74
 
@@ -11862,17 +11818,17 @@ clear_trim_state_bit0:						; CODE XREF: ROM:DAB7↑p
 ; ---------------------------------------------------------------------------
 ; reset_pw_ramp_limiter: reset the fuel pulse-width ramp-limiter state
 ;
-; Resets var_pw_ramp_ratio/var_inj_pw_base/var_fuel_trim_slow to 0xCCCD (the ~0.8x ramp-limiter
+; Resets var_pw_ramp_ratio/var_inj_pw_learned_corr/var_fuel_trim_slow to 0xCCCD (the ~0.8x ramp-limiter
 ; ratio constant used throughout this cluster - see ramp_limit_inj_pw/ramp_limit_inj_pw_simple) and
 ; clears var_flags_4E.5 (really var_trim_state.5 - see the aliasing note
-; above calc_inj_pw_base). Called from loc_DA94's area (not deep-dived this
+; above calc_inj_pw_learned_corr). Called from loc_DA94's area (not deep-dived this
 ; session), likely on a mode transition that should discard the current
 ; ramp state entirely.
 ; ---------------------------------------------------------------------------
 
 ; ---------------------------------------------------------------------------
 ; Reads: (none)
-; Writes: var_pw_ramp_ratio, var_fuel_trim_slow, var_inj_pw_base, var_trim_state_alias
+; Writes: var_pw_ramp_ratio, var_fuel_trim_slow, var_inj_pw_learned_corr, var_trim_state_alias
 ; ---------------------------------------------------------------------------
 reset_pw_ramp_limiter:						; CODE XREF: ROM:loc_DAA8↑p
 				ld	d, #0CCCDh
@@ -11880,7 +11836,7 @@ reset_pw_ramp_limiter:						; CODE XREF: ROM:loc_DAA8↑p
 				clrb	bit5, var_trim_state_alias
 				clr	a
 				clr	b
-				st	d, var_inj_pw_base
+				st	d, var_inj_pw_learned_corr
 				ld	d, #0CCCDh
 				st	d, var_fuel_trim_slow
 ; End of function reset_pw_ramp_limiter
@@ -11893,7 +11849,7 @@ reset_pw_ramp_limiter:						; CODE XREF: ROM:loc_DAA8↑p
 ; init_pw_open_loop / init_pw_closed_loop: initialise the fuel-calc mode selector (var_pw_loop_mode)
 ;
 ; init_pw_open_loop (open-loop path, called from loc_D986): var_pw_loop_mode = 0
-; init_pw_closed_loop (closed-loop path, called from calc_inj_pw_base's gate): var_pw_loop_mode = 0xC8 (200)
+; init_pw_closed_loop (closed-loop path, called from calc_inj_pw_learned_corr's gate): var_pw_loop_mode = 0xC8 (200)
 ;
 ; Both fall into shared init code (loc_DB97) that clears D and stores it to
 ; unk_1C0, then resets unk_1C6 to 0xCCCD (the same ramp-limiter constant as
@@ -11944,10 +11900,10 @@ loc_DB97:							; CODE XREF: init_pw_open_loop+4↑j
 ; ---------------------------------------------------------------------------
 ; ramp_limit_inj_pw: fuel pulse-width ramp limiter / blend step
 ;
-; Called every ~488ms from calc_inj_pw_base's continuation (var_4ms_cnt_B5
-; gate), and once more directly from calc_inj_pw_base itself in "diagnostic
+; Called every ~488ms from calc_inj_pw_learned_corr's continuation (var_4ms_cnt_B5
+; gate), and once more directly from calc_inj_pw_learned_corr itself in "diagnostic
 ; only" mode (see bit4 below). Uses var_flags_4E as var_trim_state (see the
-; aliasing note above calc_inj_pw_base); var_flags_4E bits 0/1/3/4 in this
+; aliasing note above calc_inj_pw_learned_corr); var_flags_4E bits 0/1/3/4 in this
 ; function are therefore trim_state bits, not flags_4E's usual meaning.
 ;
 ; Full branch-by-branch, instruction-level walkthrough in
@@ -11959,11 +11915,11 @@ loc_DB97:							; CODE XREF: init_pw_open_loop+4↑j
 ;   ratio-deviation value (var_pw_ramp_ratio vs 0xCCCD, scaled by the unk_1C0
 ;   candidate via mult_rDrX) and flags var_diag_errors_5.0 via
 ;   negate_rD_mark if var_pw_ramp_ratio was below nominal - the result is
-;   left in D for the CALLER to consume (calc_inj_pw_base's loc_D9FA does
+;   left in D for the CALLER to consume (calc_inj_pw_learned_corr's loc_D9FA does
 ;   exactly this, storing the return value into var_fuel_trim_slow) and none of
-;   var_inj_pw_base/unk_1C0/unk_1C6 are touched. Exits via loc_DC3A, which
+;   var_inj_pw_learned_corr/unk_1C0/unk_1C6 are touched. Exits via loc_DC3A, which
 ;   clears trim_state.4 (the flag is "consumed" by being handled).
-; - trim_state.4 clear + unk_1C0 == var_inj_pw_base (candidate unchanged):
+; - trim_state.4 clear + unk_1C0 == var_inj_pw_learned_corr (candidate unchanged):
 ;   fast path, D = var_fuel_trim_slow (last carried-forward value), straight to the
 ;   ceiling check (loc_DBDE) - no error-flag pass runs.
 ; - trim_state.4 clear + candidate changed: runs the same ratio-deviation
@@ -11972,38 +11928,38 @@ loc_DB97:							; CODE XREF: init_pw_open_loop+4↑j
 ; - loc_DBDE compares D against var_pw_ramp_ceiling (a PIM/MAP-pressure-linked bound -
 ;   traced its producer to loc_E665's area near E620-E6B0, which folds
 ;   var_pim2-derived dmatx_pim into it; the surrounding computation
-;   involving var_pim_tps_est/var_pim_est_fast/135/var_nv_trim_unk_98 is not itself
+;   involving var_pim_tps_est/var_pim_est_fast/135/var_nv_baro is not itself
 ;   traced - see docs/fuel_calculation_system.md Open Questions).
 ;   - D <= var_pw_ramp_ceiling: falls into loc_DBF1 (blend-toward-ceiling path).
 ;   - D > var_pw_ramp_ceiling and trim_state bits 0 AND 1 both set and var_fuel_trim_slow (the
 ;     prior carried-forward value) is NOT itself already above var_pw_ramp_ceiling:
 ;     also falls into loc_DBF1.
 ;   - D > var_pw_ramp_ceiling and (trim_state.0 clear OR trim_state.1 clear): simplest
-;     exit - clears trim_state.3, stores D into unk_1C6, done (var_inj_pw_base/
+;     exit - clears trim_state.3, stores D into unk_1C6, done (var_inj_pw_learned_corr/
 ;     unk_1C0/var_fuel_trim_slow untouched).
 ;   - D > var_pw_ramp_ceiling and var_fuel_trim_slow also already > var_pw_ramp_ceiling (i.e. sustained
 ;     over-ceiling): loc_DC24 - in closed-loop mode (var_pw_loop_mode == 0xC8) only,
-;     resets unk_1C0 back to var_inj_pw_base (discards the stale candidate);
+;     resets unk_1C0 back to var_inj_pw_learned_corr (discards the stale candidate);
 ;     either way clears trim_state.3 and stores the original loc_DBDE-entry
 ;     D (the candidate/blend value itself, NOT the ceiling) into unk_1C6.
 ; - loc_DBF1 (blend-toward-ceiling): sets trim_state.3, computes
 ;   X = 0xCCCD - var_pw_ramp_ceiling, then D = 0xCCCD - var_pw_ramp_ratio.
-;   - var_pw_ramp_ratio >= 0xCCCD (at/above nominal ratio): D = var_inj_pw_base
+;   - var_pw_ramp_ratio >= 0xCCCD (at/above nominal ratio): D = var_inj_pw_learned_corr
 ;     unchanged, skip the divide.
 ;   - var_pw_ramp_ratio < 0xCCCD (below nominal): D = (0xCCCD-var_pw_ramp_ratio)/(0xCCCD-var_pw_ramp_ceiling)
-;     via divide_d_by_x, clamped to [0,0x0500] via inj_pw_base_limits, and
+;     via divide_d_by_x, clamped to [0,0x0500] via inj_pw_learned_corr_limits, and
 ;     stored into unk_1C0 - i.e. the candidate itself gets refined here,
-;     not just var_inj_pw_base.
-;   Either way: if trim_state.0 is clear, commits D to var_inj_pw_base and
+;     not just var_inj_pw_learned_corr.
+;   Either way: if trim_state.0 is clear, commits D to var_inj_pw_learned_corr and
 ;   stashes the ceiling (var_pw_ramp_ceiling, popped back off the stack) into var_fuel_trim_slow;
-;   if trim_state.0 is set, var_inj_pw_base/var_fuel_trim_slow are left alone. unk_1C6
+;   if trim_state.0 is set, var_inj_pw_learned_corr/var_fuel_trim_slow are left alone. unk_1C6
 ;   always ends up holding the ceiling value (var_pw_ramp_ceiling) on this path,
 ;   regardless of trim_state.0.
 ;
 ; Net effect: unk_1C0/var_fuel_trim_slow/unk_1C6 do NOT have single fixed identities
 ; ("the candidate" / "the carried-forward value" / "the ceiling") - each
 ; gets overwritten with a different one of {fresh candidate, ceiling,
-; ratio-deviation result, var_inj_pw_base} depending on which branch runs.
+; ratio-deviation result, var_inj_pw_learned_corr} depending on which branch runs.
 ; They're best understood as a small pool of PW/ratio-scale scratch
 ; registers reused contextually across this whole cluster, which is why a
 ; clean per-variable rename wasn't possible even after this full trace -
@@ -12012,7 +11968,7 @@ loc_DB97:							; CODE XREF: init_pw_open_loop+4↑j
 
 ; ---------------------------------------------------------------------------
 ; Reads: var_pw_ramp_ratio, var_pw_ramp_ceiling, var_pw_loop_mode
-; Writes: unk_1C0, var_fuel_trim_slow, unk_1C6, var_diag_errors_5, var_inj_pw_base,
+; Writes: unk_1C0, var_fuel_trim_slow, unk_1C6, var_diag_errors_5, var_inj_pw_learned_corr,
 ;    var_trim_state_alias
 ; Calls: mult_rDrX, negate_rD_mark
 ; ---------------------------------------------------------------------------
@@ -12022,7 +11978,7 @@ ramp_limit_inj_pw:						; CODE XREF: divide_d_by_x+146F↑p
 				ld	x, unk_1C0
 				tbbs	bit4, var_trim_state_alias, loc_DBB5
 
-				cmp	x, var_inj_pw_base
+				cmp	x, var_inj_pw_learned_corr
 				bne	loc_DBB5
 
 				ld	d, var_fuel_trim_slow
@@ -12095,7 +12051,7 @@ loc_DBF1:							; CODE XREF: ramp_limit_inj_pw+3E↑j
 				sub	d, var_pw_ramp_ratio
 				bgt	loc_DC0C
 
-				ld	d, var_inj_pw_base
+				ld	d, var_inj_pw_learned_corr
 				bra	loc_DC17
 
 ; ───────────────────────────────────────────────────────────────────────────
@@ -12103,7 +12059,7 @@ loc_DBF1:							; CODE XREF: ramp_limit_inj_pw+3E↑j
 loc_DC0C:							; CODE XREF: ramp_limit_inj_pw+62↑j
 				jsr	divide_d_by_x
 
-				ld	y, #inj_pw_base_limits
+				ld	y, #inj_pw_learned_corr_limits
 				jsr	y + 1Fh
 
 				st	d, unk_1C0
@@ -12112,7 +12068,7 @@ loc_DC17:							; CODE XREF: ramp_limit_inj_pw+67↑j
 				pull	x
 				tbbs	bit0, var_trim_state_alias, loc_DC21
 
-				st	d, var_inj_pw_base
+				st	d, var_inj_pw_learned_corr
 				st	x, var_fuel_trim_slow
 
 loc_DC21:							; CODE XREF: ramp_limit_inj_pw+75↑j
@@ -12129,7 +12085,7 @@ loc_DC24:							; CODE XREF: ramp_limit_inj_pw+4C↑j
 				cmp	a, #0C8h
 				bcc	loc_DC34
 
-				ld	d, var_inj_pw_base
+				ld	d, var_inj_pw_learned_corr
 				st	d, unk_1C0
 
 loc_DC34:							; CODE XREF: ramp_limit_inj_pw+85↑j
@@ -12158,26 +12114,26 @@ loc_DC3A:							; CODE XREF: ramp_limit_inj_pw:loc_DBDB↑j
 ;
 ; Same 0xCCCD ramp-ratio pattern as ramp_limit_inj_pw (error-flags via
 ; negate_rD_mark on overflow, same variable cluster), but a
-; shorter, single-path version: D = var_inj_pw_base / (var_fuel_trim_slow - 0xCCCD)
+; shorter, single-path version: D = var_inj_pw_learned_corr / (var_fuel_trim_slow - 0xCCCD)
 ; via divide_d_by_x, then the result is +/-0xCCCD-adjusted (sign per
 ; whether the divide's error flag fired) and stored to var_pw_ramp_ratio - i.e. this
 ; function's "output" register (var_pw_ramp_ratio) is a different one of the pool
-; than the ones it reads (var_fuel_trim_slow/var_inj_pw_base). Also sets/clears
+; than the ones it reads (var_fuel_trim_slow/var_inj_pw_learned_corr). Also sets/clears
 ; var_flags_4E.2 (== var_trim_state.2, per the aliasing note above
-; calc_inj_pw_base) based on whether the result exceeds 0xC7AE.
+; calc_inj_pw_learned_corr) based on whether the result exceeds 0xC7AE.
 ;
 ; The caller gate at loc_DA58 is "cmp x, #004Dh / bcs" where X was loaded
 ; from var_adc_lambda (signed lambda sensor voltage) at loc_DA17 and
 ; never reloaded since - i.e. this is called when var_adc_lambda < 0x4D
 ; (unsigned compare on whatever X holds at that point), not when
-; var_inj_pw_base is below 0x4D. var_inj_pw_base is loaded into D
+; var_inj_pw_learned_corr is below 0x4D. var_inj_pw_learned_corr is loaded into D
 ; earlier in that same block for an unrelated small lambda-driven nudge
-; (+0x0C/-0x02, clamped via inj_pw_base_limits) that has already happened by
+; (+0x0C/-0x02, clamped via inj_pw_learned_corr_limits) that has already happened by
 ; the time this gate is checked.
 ; ---------------------------------------------------------------------------
 
 ; ---------------------------------------------------------------------------
-; Reads: var_fuel_trim_slow, var_inj_pw_base
+; Reads: var_fuel_trim_slow, var_inj_pw_learned_corr
 ; Writes: var_pw_ramp_ratio, var_diag_errors_5, var_trim_state_alias
 ; Calls: negate_rD_mark
 ; ---------------------------------------------------------------------------
@@ -12193,7 +12149,7 @@ ramp_limit_inj_pw_simple:					; CODE XREF: divide_d_by_x+14C2↑p
 
 loc_DC4A:							; CODE XREF: ramp_limit_inj_pw_simple+8↑j
 				mov	d, x
-				ld	d, var_inj_pw_base
+				ld	d, var_inj_pw_learned_corr
 				jsr	divide_d_by_x
 
 				tbbs	bit0, var_diag_errors_5, loc_DC5E
@@ -12242,9 +12198,9 @@ loc_DC74:							; CODE XREF: ramp_limit_inj_pw_simple+32↑j
 ; loc_DC77: fuel-calc hand-off -> periodic I/O debounce / diagnostic phase
 ;
 ; Commits the working var_flags_4E (still holding var_trim_state's value -
-; see the aliasing note above calc_inj_pw_base) back into var_trim_state, then
+; see the aliasing note above calc_inj_pw_learned_corr) back into var_trim_state, then
 ; restores var_flags_4F from var_flags_4F_copy3 (a different snapshot than the one
-; calc_inj_pw_base took into var_flags_4F_copy2 - these two snapshots are used by different
+; calc_inj_pw_learned_corr took into var_flags_4F_copy2 - these two snapshots are used by different
 ; downstream consumers, not a matched save/restore pair). var_flags_4E
 ; itself is NOT restored here and remains aliased to var_trim_state until a
 ; restore from var_flags_4E_copy2 around address E37F (divide_d_by_x
@@ -12273,9 +12229,9 @@ loc_DC74:							; CODE XREF: ramp_limit_inj_pw_simple+32↑j
 ;
 ; update_diag_obd (below, physically adjacent but reached via jsr from a
 ; different, later point in the main loop - the short second
-; var_trim_state alias instance right after update_lambda_stft) has its own,
+; var_trim_state alias instance right after update_fuel_trim_slow) has its own,
 ; separate instance of the unk_1CF alias (established loc_DDB8, committed
-; loc_DE7B) wrapping a long run of O2-heater/lambda/coolant-sensor
+; loc_DE7B) wrapping a long run of O2-signal/lambda/coolant-sensor
 ; diagnostic checks. Within it: check_cnt_187_window (resets var_cnt_187, sets
 ; var_flags_4F.7 if out of [3,0x131) range) and inc_cnt_187 (saturating
 ; increment of var_cnt_187) - a simple counter-with-error-flag pair.
@@ -12529,27 +12485,26 @@ loc_DD66:							; CODE XREF: divide_d_by_x+17C1↑j
 ; ───────────────────────────────────────────────────────────────────────────
 
 ; ---------------------------------------------------------------------------
-; Reads: dmarx_status1_242, unk_1CF, var_adc_o2_heater, var_flags_46,
+; Reads: dmarx_status1_242, unk_1CF, var_adc_o2_signal, var_flags_46,
 ; var_flags_4F_saved, var_inj_battery_adjust, var_inj_pw_inj1,
 ; var_io_input1, var_iscv_pwm, var_pim2, var_rpm_x_5p12, var_speed_kph
-; Writes: dmatx_obd_inj, dmatx_obd_iscv, var_o2_heater_unk_185, var_cnt_187,
-; unk_1CF_alias, var_cnt_o2_heater_dwell, var_diag_errors_4, var_diag_errors_5,
+; Writes: dmatx_obd_inj, dmatx_obd_iscv, var_o2_swing_cnt, var_cnt_187,
+; unk_1CF_alias, var_cnt_o2_swing_window, var_diag_errors_4, var_diag_errors_5,
 ; var_error_flags1, var_error_flags2, var_flags_40, var_flags_4D,
-; var_flags_4F, var_o2_heater_current_error_cnt
+; var_flags_4F, var_cnt_o2_midband
 ; Calls: clear_diag_error_bits
 ; ---------------------------------------------------------------------------
 ; update_diag_obd (was update_diag_obd): diagnostic / OBD snapshot update.
 ;
-; Opens with the ISC self-check documented on var_error_flags2 bits 2 and 7:
-; dmarx_status1_242 is compared against 0x08 and 0x10, each mismatch setting
-; its own error bit and each match clearing it.
+; Opens by bit-testing dmarx_status1_242 (CPU2's packed status byte): bit 3 is
+; copied to var_error_flags2.7 and bit 4 to var_error_flags2.2.
 ;
 ; It then goes on to populate the OBD snapshot bytes CPU2 serializes
 ; (dmatx_obd_inj, dmatx_obd_iscv) and to maintain a group of diagnostic
 ; error state - var_diag_errors_4/5, var_error_flags1/2, var_flags_4D/4F -
-; alongside the o2-heater error counter.
+; alongside the O2 signal check (var_cnt_o2_midband, var_o2_swing_cnt).
 ;
-; PARTIALLY TRACED: the ISC self-check at the head is confirmed (see
+; PARTIALLY TRACED: the bit tests at the head are confirmed (see
 ; var_error_flags2's bit table); the rest is characterised only by its
 ; variable footprint, not by a line-by-line read. Named for its evident
 ; role; do not assume the details.
@@ -12656,23 +12611,23 @@ loc_DDB8:							; CODE XREF: ROM:loc_DDA0↑j
 				cmp	x, #0131h
 				bcc	loc_DE08
 
-				ld	a, var_adc_o2_heater	; Get O2 sensor	heater current
-				cmp	a, #48h			; Check	is is within sensible range...
-				bcs	loc_DE08		; Jump if not too low
+				ld	a, var_adc_o2_signal	; Get O2 sensor signal
+				cmp	a, #48h			; Is it stuck between 0.35V and 0.70V?
+				bcs	loc_DE08		; Below 0.35V: clearly lean, so it is working
 
 				cmp	a, #8Fh
-				bcs	loc_DE0A		; Jump if too high
+				bcs	loc_DE0A		; In the middle band: leave the counter running
 
 
 loc_DE08:							; CODE XREF: ROM:DDC2↑j
 								; ROM:DDC8↑j ...
-				clr	var_o2_heater_current_error_cnt
+				clr	var_cnt_o2_midband
 
 loc_DE0A:							; CODE XREF: ROM:DE06↑j
-				cmp	#3Ch, var_o2_heater_current_error_cnt
+				cmp	#3Ch, var_cnt_o2_midband
 				bcs	loc_DE1C
 
-				setb	bit5, var_error_flags2	; Set O2 sensor	heater error flag
+				setb	bit5, var_error_flags2	; Set O2 sensor signal error flag
 				tbbc	bit2, var_flags_40, loc_DE1C
 
 				ld	b, var_diag_errors_4
@@ -12684,11 +12639,11 @@ loc_DE1C:							; CODE XREF: ROM:DE0D↑j
 								; ROM:DE11↑j
 				tbbc	bit1, var_flags_46, loc_DE50 ; Jump if open loop mode
 
-				ld	b, var_o2_heater_unk_185
-				cmp	#0Ah, var_cnt_o2_heater_dwell
+				ld	b, var_o2_swing_cnt
+				cmp	#0Ah, var_cnt_o2_swing_window
 				bcc	loc_DE42
 
-				ld	a, var_adc_o2_heater
+				ld	a, var_adc_o2_signal
 				cmp	a, #48h
 				bcc	loc_DE30
 
@@ -12706,7 +12661,7 @@ loc_DE30:							; CODE XREF: ROM:DE2C↑j
 				dec	b
 
 loc_DE3B:							; CODE XREF: ROM:DE38↑j
-				st	b, var_o2_heater_unk_185
+				st	b, var_o2_swing_cnt
 				clrb	bit1, unk_1CF_alias
 				bra	loc_DE58
 
@@ -12726,9 +12681,9 @@ loc_DE42:							; CODE XREF: ROM:DE25↑j
 loc_DE50:							; CODE XREF: ROM:loc_DE1C↑j
 								; ROM:DE44↑j ...
 				clr	b
-				st	b, var_o2_heater_unk_185
+				st	b, var_o2_swing_cnt
 				clrb	bit1, unk_1CF_alias
-				clr	var_cnt_o2_heater_dwell
+				clr	var_cnt_o2_swing_window
 
 loc_DE58:							; CODE XREF: ROM:DE32↑j
 								; ROM:DE34↑j ...
@@ -12847,7 +12802,7 @@ loc_DEB6:							; CODE XREF: ROM:DEB2↑j
 ;   RPM at or above 0x1E, road speed below 0x64, ECT at or above 0xDC
 ;   nv_diag_errors_1 matching specific values
 ;
-; Only then does var_cnt_lambda_stuck accumulate toward its 0x5A (2.9s)
+; Only then does var_cnt_lambda_stuck accumulate toward its 0x5A (90s)
 ; threshold - see that counter's declaration for the consequence.
 ; ---------------------------------------------------------------------------
 loc_DEC1:							; CODE XREF: ROM:DE80↑j
@@ -14017,8 +13972,8 @@ loc_E31C:							; CODE XREF: factory_self_test+1F5↑j
 ; factory_self_test's SENSOR-SELECT ladder. B carries a selector byte and
 ; this is a threshold chain - 0x92, 0xA9, 0xBC, 0xCB, 0xDC, 0xEA ... - each
 ; rung loading a different reading into A before falling out at loc_E35D:
-; var_tps_raw, var_adc_o2_heater, a fixed 0xB8, var_speed_kph,
-; var_adc_o2_sensor, var_tham and so on.
+; var_tps_raw, var_adc_o2_signal, a fixed 0xB8, var_speed_kph,
+; var_adc_unk_0C, var_tham and so on.
 ;
 ; So the self-test can stream out any sensor on request rather than a fixed
 ; set - which is what a production-line tester needs. The selector's own
@@ -14032,7 +13987,7 @@ loc_E328:							; CODE XREF: factory_self_test+20D↑j
 				cmp	b, #0A9h
 				bcs	loc_E35D
 
-				ld	a, var_adc_o2_heater
+				ld	a, var_adc_o2_signal
 				cmp	b, #0BCh
 				bcs	loc_E35D
 
@@ -14044,7 +13999,7 @@ loc_E328:							; CODE XREF: factory_self_test+20D↑j
 				cmp	b, #0DCh
 				bcs	loc_E35D
 
-				ld	a, var_adc_o2_sensor
+				ld	a, var_adc_unk_0C
 				cmp	b, #0EAh
 				bcs	loc_E35D
 
@@ -14089,7 +14044,7 @@ locret_E362:							; CODE XREF: factory_self_test+1A3↑j
 ;
 ; Structure:
 ;   tbs var_schedule_flag_41.7 - the self-re-arming one-shot gate. The bit is
-;     CLEARED by iv6_4ms_process's 64ms sub-slot; the first pass after each
+;   CLEARED by iv6_4ms_process's 64ms sub-slot; the first pass after each
 ;     clear reads "unlocked", runs the block below, and re-locks in the same
 ;     instruction. Later passes before the next clear jump straight to the
 ;     tail. (See var_schedule_flag_41's declaration for the tbs mechanism.)
@@ -14102,10 +14057,10 @@ locret_E362:							; CODE XREF: factory_self_test+1A3↑j
 ;     minutes rather than seconds.
 ;
 ;   loc_E37F - the actual 64ms work list: update_crank_cnt, calc_ect_unk_148,
-;     calc_ect_unk_160, calc_ect_iscv, then calc_ect_unk_194, update_lambda_stft,
+;     calc_ect_unk_160, calc_ect_iscv, then calc_ect_unk_194, update_fuel_trim_slow,
 ;     update_diag_obd and factory_self_test. Note the var_flags_4E restore just
 ;     before calc_ect_unk_194: that CLOSES the long var_trim_state alias opened back
-;     in calc_inj_pw_base, and update_lambda_stft is then wrapped in its own
+;     in calc_inj_pw_learned_corr, and update_fuel_trim_slow is then wrapped in its own
 ;     short second alias instance - see var_trim_state_alias's declaration.
 ;
 ;   loc_E3A6 - the tail, which runs on EVERY pass regardless of the gate:
@@ -14143,7 +14098,7 @@ loc_E37F:							; CODE XREF: divide_d_by_x+1DDC↑j
 
 				jsr	calc_ect_iscv
 
-				ld	a, var_flags_4E_copy2	; Restore the REAL var_flags_4E (see calc_inj_pw_base's
+				ld	a, var_flags_4E_copy2	; Restore the REAL var_flags_4E (see calc_inj_pw_learned_corr's
 				st	a, var_flags_4E		; aliasing note - this closes that long alias)
 				jsr	calc_ect_unk_194
 
@@ -14151,7 +14106,7 @@ loc_E37F:							; CODE XREF: divide_d_by_x+1DDC↑j
 ; just this one call (see var_trim_state_alias's declaration comment)
 				ld	a, var_trim_state
 				st	a, var_trim_state_alias
-				jsr	update_lambda_stft
+				jsr	update_fuel_trim_slow
 
 				ld	a, var_trim_state_alias
 				st	a, var_trim_state
@@ -14203,10 +14158,9 @@ loc_E3CE:							; CODE XREF: divide_d_by_x+1E30↑j
 ; BATTERY COMPENSATION on the injector pulse width.
 ;
 ; Scales the running value by a factor read from table_inj_battery_comp,
-; indexed by var_adc_battery. Remember that variable runs INVERSELY to
-; voltage (see its declaration), so a larger index means a weaker supply -
-; and a weaker supply opens the injector more slowly, needing a longer
-; pulse. This is the correction that compensates for that.
+; indexed by var_adc_battery, which RISES with voltage: a small index means a
+; weak supply. A weaker supply opens the injector more slowly, needing a
+; longer pulse. This is the correction that compensates for that.
 ;
 ; The tail then branches on var_flags_46.7 (sub-CPU error) and on the
 ; starter signal, both of which substitute fixed pulse widths at
@@ -14245,7 +14199,7 @@ loc_E405:							; CODE XREF: divide_d_by_x+1E56↑j
 				tbbs	bit3, var_flags_4D, loc_E41B ; Jump if using default PIM value
 
 				clr	b
-				ld	a, var_nv_trim_unk_98
+				ld	a, var_nv_baro
 				tbbs	bit0, var_flags_42, loc_E410 ; Jump if trims valid
 
 				ld	a, #50h
@@ -14444,7 +14398,7 @@ loc_E4D4:							; CODE XREF: divide_d_by_x+1F31↑j
 				ld	a, dmarx_enrichment_unk_236
 				add	x, a
 				mov	x, d
-				sub	b, var_accel_enrich
+				sub	b, var_overrun_fuel_reduction
 				subc	a, #00h
 				shl	d
 				mov	d, x
@@ -14457,11 +14411,11 @@ loc_E4D4:							; CODE XREF: divide_d_by_x+1F31↑j
 				mov	d, x
 
 loc_E4EB:							; CODE XREF: divide_d_by_x+1F4A↑j
-; dmarx_scaled_ve = CPU2's dmatx_scaled_ve (verified via the 0xDA DMA
+; dmarx_scaled_ve = CPU2's dmatx_scaled_ve (verified via the 0xD9 DMA
 ; offset formula - see docs/fuel_calculation_system.md), a rescaled copy
 ; of CPU2's base VE map (mult_rDrX_saturate(var_map_ve+0x51, 0x200F)) -
 ; distinct from dmarx_ve_corr_map/228/22A (the speed-density terms consumed
-; by calc_inj_pw_base). Used here purely as a mult_rDrX scale operand for
+; by calc_inj_pw_learned_corr). Used here purely as a mult_rDrX scale operand for
 ; this chunk's accel/idle-enrichment combination.
 				ld	d, dmarx_scaled_ve
 				jsr	mult_rDrX
@@ -14570,7 +14524,7 @@ loc_E54E:							; CODE XREF: divide_d_by_x+1F9C↑j
 
 
 ; ---------------------------------------------------------------------------
-; Reads: var_pim_trim_scale, var_flags_40, var_flags_46, var_flags_47,
+; Reads: var_baro_scale, var_flags_40, var_flags_46, var_flags_47,
 ; var_inj_pw_inj1, var_inj_pw_trim, var_pim2
 ; Writes: var_pim_tps_est, unk_145, var_temp_w, var_unk_tps_inj_137
 ; Calls: mult_rBrX2, get_tps_load_div8
@@ -14601,10 +14555,10 @@ loc_E54E:							; CODE XREF: divide_d_by_x+1F9C↑j
 ;   get_tps_unk       var_tps + var_unk_tps_143 * 0x40  - a throttle-derived
 ;                     load figure
 ;   get_tps_load_div8          the above >> 3
-;   var_pim_tps_est   get_tps_load_div8's result * var_pim_trim_scale * 2, computed
-;                     at the top of this function. var_pim_trim_scale carries
+;   var_pim_tps_est   get_tps_load_div8's result * var_baro_scale * 2, computed
+;                     at the top of this function. var_baro_scale carries
 ;                     the learned PIM/barometric NV trim (adc_handler_pim
-;                     derives it from var_nv_trim_unk_98), which is what puts
+;                     derives it from var_nv_baro), which is what puts
 ;                     the throttle estimate into real PIM units.
 ;   var_pim_est_fast  tracks var_pim_tps_est via signed_proportional_update
 ;                     (update_pim_est_fast, every 4ms)
@@ -14648,7 +14602,7 @@ loc_E54E:							; CODE XREF: divide_d_by_x+1F9C↑j
 ; established; nor is var_unk_tps_143's own producer.
 ;
 ; Reads: var_pim2, var_tps, var_tps_delta, var_inj_pw_inj1, var_inj_pw_trim,
-;   var_ne_sum3, var_pim_est_fast, var_pim_est_slow, var_pim_trim_scale,
+;   var_ne_sum3, var_pim_est_fast, var_pim_est_slow, var_baro_scale,
 ;   var_flags_40, var_flags_46, var_flags_47, var_unk_tps_143
 ; Writes: dmatx_pim, var_pim_tps_est, var_pim_trans_est, var_pim_trans_fast,
 ;   var_unk_tps_inj_137, unk_145, var_diag_errors_5, var_temp_w,
@@ -14665,7 +14619,7 @@ calc_dmatx_pim:							; CODE XREF: divide_d_by_x+48E↑p
 				st	a, var_unk_tps_inj_137
 				mov	x, d
 				st	a, unk_145
-				ld	b, var_pim_trim_scale
+				ld	b, var_baro_scale
 				jsr	mult_rBrX2
 
 				st	x, var_pim_tps_est
@@ -14764,7 +14718,7 @@ loc_E5D0:							; CODE XREF: divide_d_by_x+202E↑j
 				shl	d
 				jsr	calc_transient_terms
 
-				ld	b, var_pim_trim_scale
+				ld	b, var_baro_scale
 				jsr	mult_rBrX2
 
 
@@ -14872,7 +14826,7 @@ loc_E651:							; CODE XREF: divide_d_by_x+20AC↑j
 				st	a, var_pim_trans_fast
 				jsr	calc_4ms_corrections
 
-				jsr	update_ign_timing_blend
+				jsr	update_fuel_transient
 
 				ld	a, var_flags_4E_copy
 				st	a, var_flags_4E
@@ -14884,7 +14838,7 @@ loc_E651:							; CODE XREF: divide_d_by_x+20AC↑j
 
 loc_E665:							; CODE XREF: divide_d_by_x+20C4↑j
 				ld	a, #61h
-				sub	a, var_nv_trim_unk_98
+				sub	a, var_nv_baro
 				bcc	loc_E66C
 
 				clr	a
@@ -14945,7 +14899,7 @@ loc_E6A8:							; CODE XREF: divide_d_by_x+2109↑j
 				tbbs	bit0, var_flags_40, loc_E6CE
 
 				st	d, var_temp_w
-				ld	d, var_ign_blend_out
+				ld	d, var_fuel_transient_out
 				bpz	loc_E6C7
 
 				add	d, var_temp_w
@@ -15141,7 +15095,7 @@ get_tps_load_div8:						; CODE XREF: calc_dmatx_pim↑p
 ; Stage 1: scales the incoming value right by 0-2 places depending on A, puts
 ; it in X, loads RPM/4 into D (shifted once more when A >= 6), and looks up
 ; map_transient_mag bilinearly. That result is returned in X, and
-; calc_dmatx_pim immediately multiplies it by var_pim_trim_scale - so stage 1
+; calc_dmatx_pim immediately multiplies it by var_baro_scale - so stage 1
 ; lands in the pressure domain.
 ;
 ; Stage 2: divides that result by 8, uses it as the X index with RPM again,
@@ -15295,17 +15249,17 @@ locret_E7CC:							; CODE XREF: update_pim_est_slow+9↑j
 ; START	OF FUNCTION CHUNK FOR divide_d_by_x
 
 loc_E7CD:							; CODE XREF: divide_d_by_x:loc_E54E↑j
-				ld	y, #table_ign_rpm_pos
-				ld	b, var_ign_blend_accum
+				ld	y, #table_fuel_transient_rpm_pos
+				ld	b, var_fuel_transient_accum
 				bpz	loc_E7D8
 
-				ld	y, #table_ign_rpm_neg
+				ld	y, #table_fuel_transient_rpm_neg
 
 loc_E7D8:							; CODE XREF: divide_d_by_x+2238↑j
 				ld	d, var_rpm_x_5p12
 				jsr	table_rD_fixed64_interpolate
 
-				st	a, var_ign_rpm_term
+				st	a, var_fuel_transient_rpm_term
 				tbbs	bit5, var_flags_44, loc_E7FD
 
 				ld	y, #table_ect_C185
@@ -15323,7 +15277,7 @@ loc_E7D8:							; CODE XREF: divide_d_by_x+2238↑j
 				ld	d, #0FFFFh
 
 loc_E7FA:							; CODE XREF: divide_d_by_x+225A↑j
-				st	d, var_ign_ect_term
+				st	d, var_fuel_transient_ect_term
 
 loc_E7FD:							; CODE XREF: divide_d_by_x+2245↑j
 				ld	y, #table_ect_C18E
@@ -15335,7 +15289,7 @@ loc_E7FD:							; CODE XREF: divide_d_by_x+2245↑j
 
 				bsr	scale_by_nv_trim_o2
 
-				add	d, var_ign_ect_term
+				add	d, var_fuel_transient_ect_term
 				bcc	loc_E815
 
 				ld	d, #0FFFFh
@@ -15343,7 +15297,7 @@ loc_E7FD:							; CODE XREF: divide_d_by_x+2245↑j
 loc_E815:							; CODE XREF: divide_d_by_x+2275↑j
 				bsr	scale_by_dmarx_241
 
-				st	d, var_ign_blend_pos
+				st	d, var_fuel_transient_pos
 				ld	y, #table_ect_C19F
 				jsr	table_ect_pair_interpolate
 
@@ -15355,7 +15309,7 @@ loc_E815:							; CODE XREF: divide_d_by_x+2275↑j
 
 				bsr	scale_by_dmarx_241
 
-				st	d, var_ign_blend_neg
+				st	d, var_fuel_transient_neg
 				jmp	loc_EA17
 
 ; END OF FUNCTION CHUNK	FOR divide_d_by_x
@@ -15365,38 +15319,38 @@ loc_E815:							; CODE XREF: divide_d_by_x+2275↑j
 
 ; ---------------------------------------------------------------------------
 ; Reads: var_flags_44
-; Writes: var_ign_ect_term
+; Writes: var_fuel_transient_ect_term
 ; ---------------------------------------------------------------------------
 ; ---------------------------------------------------------------------------
-; decay_ign_ect_term (was sub_E832): bleed the warm-up ignition term away.
+; decay_fuel_transient_ect_term (was sub_E832): bleed the warm-up transient-fuel term away.
 ;
-; Subtracts 12 from var_ign_ect_term each call, clamped at 0, and only while
+; Subtracts 12 from var_fuel_transient_ect_term each call, clamped at 0, and only while
 ; var_flags_44.5 is SET - i.e. only during normal running, never on the
-; init/seed pass. Called from the tail of update_ign_timing_blend.
+; init/seed pass. Called from the tail of update_fuel_transient.
 ;
 ; Pairs with the seeding gate at loc_E7CD: when bit5 is CLEAR that code
-; computes var_ign_ect_term from two ECT tables and stores it; when bit5 is
+; computes var_fuel_transient_ect_term from two ECT tables and stores it; when bit5 is
 ; SET it skips the store and this function decays what is already there. So
 ; the term is seeded once and then bleeds down at 12 per qualifying tick -
-; the ignition-side counterpart of CPU2's enrichment decay.
+; the transient-fuel counterpart of CPU2's enrichment decay.
 ; ---------------------------------------------------------------------------
-decay_ign_ect_term:						; CODE XREF: update_ign_timing_blend+1A3↓p
+decay_fuel_transient_ect_term:					; CODE XREF: update_fuel_transient+1A3↓p
 				tbbc	bit5, var_flags_44, locret_E842
 
-				ld	d, var_ign_ect_term
+				ld	d, var_fuel_transient_ect_term
 				sub	d, #000Ch
 				bcc	loc_E83F
 
 				clr	a
 				clr	b
 
-loc_E83F:							; CODE XREF: decay_ign_ect_term+9↑j
-				st	d, var_ign_ect_term
+loc_E83F:							; CODE XREF: decay_fuel_transient_ect_term+9↑j
+				st	d, var_fuel_transient_ect_term
 
-locret_E842:							; CODE XREF: decay_ign_ect_term↑j
+locret_E842:							; CODE XREF: decay_fuel_transient_ect_term↑j
 				ret
 
-; End of function decay_ign_ect_term
+; End of function decay_fuel_transient_ect_term
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
@@ -15458,16 +15412,16 @@ locret_E864:							; CODE XREF: scale_by_dmarx_241+10↑j
 
 
 ; ---------------------------------------------------------------------------
-; update_ign_timing_blend: ignition timing blend, gated on var_schedule_flag_41.3 via
-; `tbs`+`beq` (returns immediately when that bit tests set; runs when it
-; tests clear). `tbs` is a destructive test-and-set (see toshiba-8x-
-; technical-reference.md), so this test also re-arms ("locks") the bit -
-; making this a self-re-arming one-shot gate, not a dead/always-true one
-; as this session first concluded (see var_schedule_flag_41's own
-; declaration comment for the full correction): only the first call after
-; each periodic unlock (iv6_4ms_process's 32ms sub-slot - see that
-; function's header) actually runs the blend below; calls before the next
-; unlock return immediately.
+; update_fuel_transient (was update_ign_timing_blend): transient FUEL
+; correction. Its output, var_fuel_transient_out, is only ever added to the
+; injector pulse width; no ignition code reads it. It responds to the rate of
+; change of manifold pressure, which fits a wall-wetting (fuel film) model -
+; the "fuel only" part is confirmed, the wall-wetting purpose is inferred.
+;
+; Gated on var_schedule_flag_41.3 via `tbs`+`beq` (returns immediately when
+; the bit tests set). `tbs` is a destructive test-and-set, so the test also
+; re-arms the lock. The bit is cleared by the injection code in
+; iv6_ne_process, so the body runs once per crank revolution.
 ; Not a real jsr/ret subroutine with a register calling convention (it's
 ; entered via jsr but takes/returns nothing in registers) - reads/writes
 ; the named variables below and documented inline at each section.
@@ -15485,11 +15439,11 @@ locret_E864:							; CODE XREF: scale_by_dmarx_241+10↑j
 ;                                    contributes
 ;   mov d, x                         X = D  - the magnitude becomes the
 ;                                    MULTIPLIER
-;   A = dmarx_unk_240, or dmarx_ign_timing_unk_23F when the
+;   A = dmarx_unk_240, or dmarx_fuel_transient_unk_23F when the
 ;       flag says the value was pulled down
-;   neg a / (if 0 then 0xFF)         A = 256 - timing as an unsigned byte,
-;                                    forced non-zero. An INVERSION: less
-;                                    timing gives a bigger weight
+;   neg a / (if 0 then 0xFF)         A = 256 - coef as an unsigned byte,
+;                                    forced non-zero. An INVERSION: a smaller
+;                                    coefficient gives a bigger weight
 ;   mul a,#80h                       D = A * 128
 ;   jsr mult_rDrX                    D = D*X/256, and X = MSW of the 32-bit
 ;                                    product
@@ -15499,38 +15453,38 @@ locret_E864:							; CODE XREF: scale_by_dmarx_241+10↑j
 ; That last step is the part that was ambiguous, and it matters: taking the
 ; MSW is a >>16, so combined with the *128 the effective scale is
 ;
-;       blend term = (256 - timing) * |clamp excursion| / 512
+;       blend term = (256 - coef) * |clamp excursion| / 512
 ;
 ; not the /256 that mult_rDrX's normal D output would give.
 ;
 ; negate_rD_if_marked then restores the sign (its usual abs()/restore
-; role, nothing to do with knock), and the term accumulates into var_ign_blend_accum with
+; role, nothing to do with knock), and the term accumulates into var_fuel_transient_accum with
 ; SIGNED saturation: on overflow D is set to 0x7FFF, and if the sign flag is
 ; set the following `inc a`/`inc b` carries that 0x7FFF to 0x8000 - i.e. it
-; saturates to -32768 rather than +32767. var_ign_blend_accum is therefore a signed
+; saturates to -32768 rather than +32767. var_fuel_transient_accum is therefore a signed
 ; accumulator pinned at +/-full scale.
 ;
-; THE SHIFT REGISTER (loc_E907). var_ign_blend_hist0 / var_ign_blend_hist1 / var_ign_blend_hist2 are
+; THE SHIFT REGISTER (loc_E907). var_fuel_transient_hist0 / var_fuel_transient_hist1 / var_fuel_transient_hist2 are
 ; not three independent values but a 3-stage delay line, shifted once per
-; qualifying tick:  var_ign_blend_hist2 <- var_ign_blend_hist1 <- var_ign_blend_hist0 <- new. The
+; qualifying tick:  var_fuel_transient_hist2 <- var_fuel_transient_hist1 <- var_fuel_transient_hist0 <- new. The
 ; init path above seeds all three to the SAME PIM-table baseline, which is
 ; exactly how you start a delay line so it produces no false derivative on
 ; the first tick - good corroboration that this is what it is. The blend
 ; differences values across those stages, so like calc_dmatx_pim's filter
 ; pair this is fundamentally a rate-of-change structure.
 ;
-; STILL NOT TRACED: decay_ign_ect_term's own body, and table_ign_blend_weight's real-world
-; meaning (the second lookup, at loc_E92B onward, feeding var_ign_blend_out).
+; STILL NOT TRACED: table_fuel_transient_weight's real-world meaning (the
+; second lookup, at loc_E92B onward, feeding var_fuel_transient_out).
 ;
-; Reads: var_schedule_flag_41, dmatx_pim, var_flags_44, var_ign_blend_hist2,
-;   var_ign_blend_hist0, dmarx_unk_240, dmarx_ign_timing_unk_23F,
-;   var_ign_blend_accum, var_limiter_flags, var_fuelcut_recovery_cnt, var_flags_46, dmarx_ign_timing_fallback1,
-;   dmarx_ign_timing_fallback2, var_ign_rpm_term, var_ign_blend_pos, var_ign_blend_neg
-; Writes: var_ign_blend_hist0, var_ign_blend_hist1, var_ign_blend_hist2, var_ign_blend_accum, var_ign_blend_out, var_fuelcut_recovery_cnt,
+; Reads: var_schedule_flag_41, dmatx_pim, var_flags_44, var_fuel_transient_hist2,
+;   var_fuel_transient_hist0, dmarx_unk_240, dmarx_fuel_transient_unk_23F,
+;   var_fuel_transient_accum, var_limiter_flags, var_fuelcut_recovery_cnt, var_flags_46, dmarx_fuel_transient_rpm1,
+;   dmarx_fuel_transient_rpm2, var_fuel_transient_rpm_term, var_fuel_transient_pos, var_fuel_transient_neg
+; Writes: var_fuel_transient_hist0, var_fuel_transient_hist1, var_fuel_transient_hist2, var_fuel_transient_accum, var_fuel_transient_out, var_fuelcut_recovery_cnt,
 ;   var_diag_errors_5, var_temp_w, var_temp_7A, var_temp_b, var_temp_7B,
 ;   var_temp_7C
 ; ---------------------------------------------------------------------------
-update_ign_timing_blend:					; CODE XREF: divide_d_by_x+D3A↑p
+update_fuel_transient:						; CODE XREF: divide_d_by_x+D3A↑p
 								; divide_d_by_x+20BC↑p ...
 				tbs	bit3, var_schedule_flag_41
 				beq	loc_E86C
@@ -15539,79 +15493,79 @@ update_ign_timing_blend:					; CODE XREF: divide_d_by_x+D3A↑p
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-loc_E86C:							; CODE XREF: update_ign_timing_blend+2↑j
+loc_E86C:							; CODE XREF: update_fuel_transient+2↑j
 
-; Init/reset path, taken when var_flags_44.5 is CLEAR: seeds var_ign_blend_hist0/var_ign_blend_hist1/
-; var_ign_blend_hist2 to table_pim_blend_seed(dmatx_pim)/2 (a PIM-indexed baseline),
-; zeroes var_ign_blend_accum/var_ign_blend_out, sets var_fuelcut_recovery_cnt=0xFF - a first-run/reset baseline,
+; Init/reset path, taken when var_flags_44.5 is CLEAR: seeds var_fuel_transient_hist0/var_fuel_transient_hist1/
+; var_fuel_transient_hist2 to table_pim_fuel_transient_seed(dmatx_pim)/2 (a PIM-indexed baseline),
+; zeroes var_fuel_transient_accum/var_fuel_transient_out, sets var_fuelcut_recovery_cnt=0xFF - a first-run/reset baseline,
 ; not the normal per-tick path (that's loc_E890 below, taken when
 ; var_flags_44.5 is SET instead - `tbbs` branches if set).
 ;
 ; POLARITY: an earlier revision of these two comments had this backwards.
 ; Three independent gates agree on the corrected reading - this `tbbs`
 ; branching to loc_E890, the `tbbs bit5 -> loc_E7FD` that SKIPS seeding
-; var_ign_ect_term, and decay_ign_ect_term only decaying when the bit is
+; var_fuel_transient_ect_term, and decay_fuel_transient_ect_term only decaying when the bit is
 ; set. Set = normal running; clear = seed/init.
 
 				ld	d, dmatx_pim
-				ld	y, #table_pim_blend_seed
+				ld	y, #table_pim_fuel_transient_seed
 				jsr	table_rD_fixed64_interpolate
 
 				shr	d
 				tbbs	bit5, var_flags_44, loc_E890
 
-				st	d, var_ign_blend_hist0
-				st	d, var_ign_blend_hist1
-				st	d, var_ign_blend_hist2
+				st	d, var_fuel_transient_hist0
+				st	d, var_fuel_transient_hist1
+				st	d, var_fuel_transient_hist2
 				clr	a
 				clr	b
-				st	d, var_ign_blend_accum
-				st	d, var_ign_blend_out
+				st	d, var_fuel_transient_accum
+				st	d, var_fuel_transient_out
 				ld	#0FFh, var_fuelcut_recovery_cnt
 				jmp	locret_EA0B
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-loc_E890:							; CODE XREF: update_ign_timing_blend+11↑j
+loc_E890:							; CODE XREF: update_fuel_transient+11↑j
 
 ; Normal path (var_flags_44.5 SET, every other qualifying tick): clamps
-; var_ign_blend_hist0 between var_ign_blend_hist2 and the PIM-table baseline above
+; var_fuel_transient_hist0 between var_fuel_transient_hist2 and the PIM-table baseline above
 ; (whichever's larger/smaller each becomes the clamp bound), using
 ; var_diag_errors_5.0 purely as this function's OWN local "did the
 ; clamped value drop since last tick" flag - NOT knock-sensor fault
 ; handling despite the flag's name (see negate_rD_mark's own
 ; header comment above: it's a repo-wide reused negate/abs() remember-
 ; bit, unrelated to real knock sensor state outside the actual knock
-; subsystem). That flag then selects dmarx_ign_timing_fallback2/2 vs the
-; primary dmarx_ign_timing_fallback1/dmarx_unk_240 for a multiply/
-; table_ign_blend_weight blend feeding the var_ign_blend_accum accumulator, then a
-; table_pair_interpolate lookup (selected by var_ign_blend_pos/var_ign_blend_neg) feeding
-; var_ign_blend_out, before calling decay_ign_ect_term.
+; subsystem). That flag then selects dmarx_fuel_transient_rpm2/2 vs the
+; primary dmarx_fuel_transient_rpm1/dmarx_unk_240 for a multiply/
+; table_fuel_transient_weight blend feeding the var_fuel_transient_accum accumulator, then a
+; table_pair_interpolate lookup (selected by var_fuel_transient_pos/var_fuel_transient_neg) feeding
+; var_fuel_transient_out, before calling decay_fuel_transient_ect_term.
 
 				push	d
-				ld	x, var_ign_blend_hist2
-				cmp	d, var_ign_blend_hist2
+				ld	x, var_fuel_transient_hist2
+				cmp	d, var_fuel_transient_hist2
 				bcc	loc_E89D
 
 				mov	d, x
-				ld	d, var_ign_blend_hist2
+				ld	d, var_fuel_transient_hist2
 
-loc_E89D:							; CODE XREF: update_ign_timing_blend+32↑j
+loc_E89D:							; CODE XREF: update_fuel_transient+32↑j
 				st	d, var_temp_w
 				st	x, var_temp_7A
 				ld	y, #var_temp_w
-				ld	d, var_ign_blend_hist0
+				ld	d, var_fuel_transient_hist0
 				jsr	clamp_rD
 
 				push	d
 				clrb	bit0, var_diag_errors_5
-				sub	d, var_ign_blend_hist0
+				sub	d, var_fuel_transient_hist0
 				bcc	loc_E8B5
 
 				jsr	negate_rD_mark
 
 
-loc_E8B5:							; CODE XREF: update_ign_timing_blend+4B↑j
+loc_E8B5:							; CODE XREF: update_fuel_transient+4B↑j
 				cmp	d, #0100h
 				bcs	loc_E8E3
 
@@ -15619,16 +15573,16 @@ loc_E8B5:							; CODE XREF: update_ign_timing_blend+4B↑j
 				ld	a, dmarx_unk_240
 				tbbc	bit0, var_diag_errors_5, loc_E8C4
 
-				ld	a, dmarx_ign_timing_unk_23F ; Value was pulled DOWN: use the fallback timing
+				ld	a, dmarx_fuel_transient_unk_23F ; Value was pulled DOWN: use the fallback timing
 
-loc_E8C4:							; CODE XREF: update_ign_timing_blend+59↑j
+loc_E8C4:							; CODE XREF: update_fuel_transient+59↑j
 				neg	a			; A = 256 - timing (an inversion: less timing, more weight)
 				cmp	a, #00h
 				bne	loc_E8CA
 
 				dec	a			; timing was 0: force 0xFF so the weight is never zero
 
-loc_E8CA:							; CODE XREF: update_ign_timing_blend+62↑j
+loc_E8CA:							; CODE XREF: update_fuel_transient+62↑j
 				mul	a, #80h			; D = A * 128
 				jsr	mult_rDrX		; D = D*X/256, X = MSW of the 32-bit product
 
@@ -15636,7 +15590,7 @@ loc_E8CA:							; CODE XREF: update_ign_timing_blend+62↑j
 								; Net effect is *128 then >>16, i.e. term = A*|excursion|/512
 				jsr	negate_rD_if_marked	; Restore sign (generic abs() helper, not knock)
 
-				add	d, var_ign_blend_accum	; Accumulate the blend term
+				add	d, var_fuel_transient_accum	; Accumulate the blend term
 				bvc	loc_E8E0		; No signed overflow: store as-is
 
 				ld	d, #7FFFh		; Overflow: saturate to +32767...
@@ -15645,25 +15599,25 @@ loc_E8CA:							; CODE XREF: update_ign_timing_blend+62↑j
 				inc	a			; ...or, if the term was negative, carry
 				inc	b			; 0x7FFF -> 0x8000, i.e. -32768 instead
 
-loc_E8E0:							; CODE XREF: update_ign_timing_blend+71↑j
-								; update_ign_timing_blend+76↑j
-				st	d, var_ign_blend_accum
+loc_E8E0:							; CODE XREF: update_fuel_transient+71↑j
+								; update_fuel_transient+76↑j
+				st	d, var_fuel_transient_accum
 
-loc_E8E3:							; CODE XREF: update_ign_timing_blend+53↑j
+loc_E8E3:							; CODE XREF: update_fuel_transient+53↑j
 				pull	d
-				st	d, var_ign_blend_hist0
+				st	d, var_fuel_transient_hist0
 				ld	y, #var_temp_w
-				ld	d, var_ign_blend_hist1
+				ld	d, var_fuel_transient_hist1
 				jsr	clamp_rD
 
-				st	d, var_ign_blend_hist1
+				st	d, var_fuel_transient_hist1
 				pull	d
 				mov	d, y
 				tbbc	bit0, var_limiter_flags, loc_E8FA
 
 				clr	var_fuelcut_recovery_cnt
 
-loc_E8FA:							; CODE XREF: update_ign_timing_blend+90↑j
+loc_E8FA:							; CODE XREF: update_fuel_transient+90↑j
 				cmp	#02h, var_fuelcut_recovery_cnt
 				bcc	loc_E907
 
@@ -15674,52 +15628,52 @@ loc_E901:
 
 				add	d, #01F4h
 
-loc_E907:							; CODE XREF: update_ign_timing_blend+98↑j
-								; update_ign_timing_blend:loc_E901↑j
+loc_E907:							; CODE XREF: update_fuel_transient+98↑j
+								; update_fuel_transient:loc_E901↑j
 ; Shift the 3-stage delay line one place: 12F <- 12D <- 12B <- new value.
 ; The init path seeds all three identically so the first tick sees no
 ; artificial step - see this function's header.
-				sub	d, var_ign_blend_hist1	; Difference against the middle stage
-				ld	x, var_ign_blend_hist1
-				st	x, var_ign_blend_hist2	; 12F <- 12D  (oldest)
-				ld	x, var_ign_blend_hist0
-				st	x, var_ign_blend_hist1	; 12D <- 12B
+				sub	d, var_fuel_transient_hist1	; Difference against the middle stage
+				ld	x, var_fuel_transient_hist1
+				st	x, var_fuel_transient_hist2	; 12F <- 12D  (oldest)
+				ld	x, var_fuel_transient_hist0
+				st	x, var_fuel_transient_hist1	; 12D <- 12B
 				xch	x, y
-				st	x, var_ign_blend_hist0	; 12B <- newest
+				st	x, var_fuel_transient_hist0	; 12B <- newest
 				clrb	bit0, var_diag_errors_5
 				bcc	loc_E921
 
 				jsr	negate_rD_mark
 
 
-loc_E921:							; CODE XREF: update_ign_timing_blend+B7↑j
+loc_E921:							; CODE XREF: update_fuel_transient+B7↑j
 				mov	d, x
-				ld	b, dmarx_ign_timing_fallback1
+				ld	b, dmarx_fuel_transient_rpm1
 				tbbc	bit0, var_diag_errors_5, loc_E92B ; Jump if no knock sensor error
 
-				ld	b, dmarx_ign_timing_fallback2
+				ld	b, dmarx_fuel_transient_rpm2
 
-loc_E92B:							; CODE XREF: update_ign_timing_blend+C0↑j
+loc_E92B:							; CODE XREF: update_fuel_transient+C0↑j
 				jsr	mult_rBrX2
 
 				st	d, var_temp_w
-				ld	y, #table_ign_blend_weight
+				ld	y, #table_fuel_transient_weight
 				jsr	table_rD_fixed2_interpolate
 
 				st	a, var_temp_7A
-				ld	a, dmarx_ign_timing_unk_23F
+				ld	a, dmarx_fuel_transient_unk_23F
 				tbbc	bit0, var_diag_errors_5, loc_E941 ; Jump if no knock sensor error
 
 				ld	a, dmarx_unk_240
 
-loc_E941:							; CODE XREF: update_ign_timing_blend+D6↑j
+loc_E941:							; CODE XREF: update_fuel_transient+D6↑j
 				mul	a, var_temp_7A
 				shl	d
 				bcc	loc_E948
 
 				ld	a, #0FFh
 
-loc_E948:							; CODE XREF: update_ign_timing_blend+DF↑j
+loc_E948:							; CODE XREF: update_fuel_transient+DF↑j
 				mov	a, b
 				neg	b
 				cmp	b, #00h
@@ -15727,7 +15681,7 @@ loc_E948:							; CODE XREF: update_ign_timing_blend+DF↑j
 
 				dec	b
 
-loc_E94F:							; CODE XREF: update_ign_timing_blend+E7↑j
+loc_E94F:							; CODE XREF: update_fuel_transient+E7↑j
 				push	b
 				ld	x, var_temp_w
 				jsr	mult_rArX
@@ -15737,7 +15691,7 @@ loc_E94F:							; CODE XREF: update_ign_timing_blend+E7↑j
 
 				ld	d, #7FFFh
 
-loc_E95B:							; CODE XREF: update_ign_timing_blend+F1↑j
+loc_E95B:							; CODE XREF: update_fuel_transient+F1↑j
 				jsr	negate_rD_if_marked
 
 				st	d, var_temp_7A
@@ -15751,16 +15705,16 @@ loc_E95B:							; CODE XREF: update_ign_timing_blend+F1↑j
 
 				st	d, var_temp_w
 				clrb	bit0, var_diag_errors_5
-				ld	d, var_ign_blend_accum
+				ld	d, var_fuel_transient_accum
 				bpz	loc_E978
 
 				jsr	negate_rD_mark
 
 
-loc_E978:							; CODE XREF: update_ign_timing_blend+10E↑j
+loc_E978:							; CODE XREF: update_fuel_transient+10E↑j
 				mov	d, x
 				push	d
-				ld	a, var_ign_rpm_term
+				ld	a, var_fuel_transient_rpm_term
 				push	a
 				mul	a, #80h
 				shr	d
@@ -15774,7 +15728,7 @@ loc_E978:							; CODE XREF: update_ign_timing_blend+10E↑j
 				dec	a
 				dec	b
 
-loc_E98D:							; CODE XREF: update_ign_timing_blend+124↑j
+loc_E98D:							; CODE XREF: update_fuel_transient+124↑j
 				jsr	mult_rDrX
 
 				mov	x, d
@@ -15789,11 +15743,11 @@ loc_E98D:							; CODE XREF: update_ign_timing_blend+124↑j
 				inc	a
 				inc	b
 
-loc_E9A0:							; CODE XREF: update_ign_timing_blend+131↑j
-								; update_ign_timing_blend+136↑j
+loc_E9A0:							; CODE XREF: update_fuel_transient+131↑j
+								; update_fuel_transient+136↑j
 				jsr	clamp_neg_early_startup
 
-				st	d, var_ign_blend_accum
+				st	d, var_fuel_transient_accum
 				pull	a
 				pull	x
 				jsr	mult_rArX
@@ -15811,8 +15765,8 @@ loc_E9A0:							; CODE XREF: update_ign_timing_blend+131↑j
 				inc	a
 				inc	b
 
-loc_E9BC:							; CODE XREF: update_ign_timing_blend+14D↑j
-								; update_ign_timing_blend+152↑j
+loc_E9BC:							; CODE XREF: update_fuel_transient+14D↑j
+								; update_fuel_transient+152↑j
 				jsr	clamp_neg_early_startup
 
 				mov	d, x
@@ -15825,15 +15779,15 @@ loc_E9BC:							; CODE XREF: update_ign_timing_blend+14D↑j
 
 ; ---------------------------------------------------------------------------
 ; The blend's ENDPOINT INTERPOLATION. Builds a two-entry table on the stack
-; scratch - var_temp_w = 2 (the count), var_temp_7A = var_ign_blend_neg,
-; var_temp_7C = var_ign_blend_pos - and interpolates D through it with
+; scratch - var_temp_w = 2 (the count), var_temp_7A = var_fuel_transient_neg,
+; var_temp_7C = var_fuel_transient_pos - and interpolates D through it with
 ; table_pair_interpolate.
 ;
 ; Only taken when D >= 0x20; below that loc_E9F0 selects one endpoint
 ; outright instead of interpolating, using var_diag_errors_5.0. So small
 ; values snap to an endpoint and larger ones are blended between the two.
 ; ---------------------------------------------------------------------------
-loc_E9C8:							; CODE XREF: update_ign_timing_blend+15E↑j
+loc_E9C8:							; CODE XREF: update_fuel_transient+15E↑j
 				push	d
 				cmp	d, #0020h
 				bcc	loc_E9F0
@@ -15841,9 +15795,9 @@ loc_E9C8:							; CODE XREF: update_ign_timing_blend+15E↑j
 				ld	d, #0040h
 				st	a, var_temp_b
 				st	b, var_temp_7B
-				ld	a, var_ign_blend_neg
+				ld	a, var_fuel_transient_neg
 				st	a, var_temp_7A
-				ld	a, var_ign_blend_pos
+				ld	a, var_fuel_transient_pos
 				st	a, var_temp_7C
 				ld	#02h, var_temp_w
 				mov	x, d
@@ -15857,14 +15811,14 @@ loc_E9C8:							; CODE XREF: update_ign_timing_blend+15E↑j
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-loc_E9F0:							; CODE XREF: update_ign_timing_blend+167↑j
-				ld	d, var_ign_blend_pos
+loc_E9F0:							; CODE XREF: update_fuel_transient+167↑j
+				ld	d, var_fuel_transient_pos
 				tbbc	bit0, var_diag_errors_5, loc_E9F9
 
-				ld	d, var_ign_blend_neg
+				ld	d, var_fuel_transient_neg
 
-loc_E9F9:							; CODE XREF: update_ign_timing_blend+189↑j
-								; update_ign_timing_blend+18E↑j
+loc_E9F9:							; CODE XREF: update_fuel_transient+189↑j
+								; update_fuel_transient+18E↑j
 				mov	d, x
 				pull	d
 				shl	d
@@ -15876,15 +15830,15 @@ loc_E9F9:							; CODE XREF: update_ign_timing_blend+189↑j
 
 
 loc_EA05:
-				st	d, var_ign_blend_out
-				jsr	decay_ign_ect_term
+				st	d, var_fuel_transient_out
+				jsr	decay_fuel_transient_ect_term
 
 
-locret_EA0B:							; CODE XREF: update_ign_timing_blend+4↑j
-								; update_ign_timing_blend+28↑j
+locret_EA0B:							; CODE XREF: update_fuel_transient+4↑j
+								; update_fuel_transient+28↑j
 				ret
 
-; End of function update_ign_timing_blend
+; End of function update_fuel_transient
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
@@ -15894,8 +15848,8 @@ locret_EA0B:							; CODE XREF: update_ign_timing_blend+4↑j
 ; Reads: var_cnt_startup
 ; Writes: (none)
 ; ---------------------------------------------------------------------------
-clamp_neg_early_startup:					; CODE XREF: update_ign_timing_blend:loc_E9A0↑p
-								; update_ign_timing_blend:loc_E9BC↑p
+clamp_neg_early_startup:					; CODE XREF: update_fuel_transient:loc_E9A0↑p
+								; update_fuel_transient:loc_E9BC↑p
 				cmpz	a
 				bpz	locret_EA16
 
@@ -15917,7 +15871,7 @@ locret_EA16:							; CODE XREF: clamp_neg_early_startup+1↑j
 loc_EA17:							; CODE XREF: divide_d_by_x+2294↑j
 				bsr	calc_4ms_corrections
 
-				jsr	update_ign_timing_blend
+				jsr	update_fuel_transient
 
 				nop
 				nop
@@ -15937,11 +15891,11 @@ loc_EA17:							; CODE XREF: divide_d_by_x+2294↑j
 ; injection scheduling code.
 ;
 ; SECTION 1 (EA22..EA95): Dwell parameters and mode flag initialisation
-;   - Ignition limp mode: if var_cnt_C7 < 61 ticks (244ms post-start)
-;   - var_ign_dwell_offset: battery * RPM factor (coil inductance compensation)
-;   - var_ign_dwell_min: minimum dwell from RPM table
+;   - Direct coil switching if var_cnt_C7 >= 61 ticks (no crank pulse for 0.5s)
+;   - var_ign_dwell: coil charge time, battery * RPM factor
+;   - var_ign_off_time_min: minimum coil OFF time from RPM table
 ;   - var_flags_4E mode flag update from var_flags_4E_saved
-;   - Overrun advance: RPM/gear/IDL table lookup -> var_overrun_advance
+;   - Overrun retard: RPM/gear/IDL table lookup -> var_overrun_retard
 ;
 ; SECTION 2 (EAAC..EB54): Closed loop and idle mode detection
 ;   - Closed loop enable (var_flags_4E.1): requires startup time 368ms,
@@ -15956,10 +15910,10 @@ loc_EA17:							; CODE XREF: divide_d_by_x+2294↑j
 ;   - Run knock_retard_decay
 ;   - If var_schedule_flag_41.1 set: injection already done, skip to return
 ;
-; SECTION 4 (EC33..EC93): Open-loop ignition correction (var_open_loop_ign_corr)
+; SECTION 4 (EC33..EC93): Coolant temperature ignition correction (var_ign_ect_corr)
 ;   - Integrates towards 0x80 (centre) when not at idle or below ECT threshold
 ;   - At idle + low PIM + no sensor error: interpolate from ECT/PIM tables
-;   - Result stored in var_open_loop_ign_corr
+;   - Result stored in var_ign_ect_corr
 ;
 ; SECTION 5 (EC93..EC24 continued): Lambda and injection flags
 ;   - var_flags_4E bit management (closed loop, overrun, fuel cut)
@@ -15970,20 +15924,20 @@ loc_EA17:							; CODE XREF: divide_d_by_x+2294↑j
 ;   - Computes var_ign_advance_trim from cylinder-to-cylinder RPM spread
 ;
 ; SECTION 7 (EE1D..EEBD): Fuel trim, knock retard and advance max ramp
-;   - Assembles dmatx_knock_retard from lambda, knock and combined corrections
+;   - Assembles dmatx_total_retard from overrun, knock and limiter retards
 ;   - Ramps var_ign_advance_max based on RPM stability
 ;
-; SECTION 8 (EF48..EFB0): Final knock base and cold advance
-;   - Computes var_ign_knock_retard_base from corrections
-;   - Calls calc_ign_timing_min
-;   - Sets var_ign_cold_advance for ignition scheduling
+; SECTION 8 (EF48..EFB0): Final base advance
+;   - Computes var_ign_base_advance from CPU2's map value and corrections
+;   - Calls calc_ign_transient_limit
+;   - Sets var_ign_base_advance_ramped, which rises at most 4 per pass
 ; ---------------------------------------------------------------------------
 
 ; ---------------------------------------------------------------------------
 ; Reads: var_pim_trans_fast, var_adc_battery, var_cnt_C7, var_ect, var_flags_46,
 ; var_flags_4E_saved, var_rpm_div_25, var_pim_est_fast
-; Writes: var_flags_4E, var_ign_dwell_min, var_ign_dwell_offset,
-; var_ignition_flags, var_overrun_advance, var_temp_7A, var_temp_w
+; Writes: var_flags_4E, var_ign_off_time_min, var_ign_dwell,
+; var_ignition_flags, var_overrun_retard, var_temp_7A, var_temp_w
 ; Calls: table_pair_interpolate, table_rB_fixed_32_interpolate,
 ;    table_rpm_pair_interpolate
 ; ---------------------------------------------------------------------------
@@ -16007,15 +15961,16 @@ calc_4ms_corrections:						; CODE XREF: divide_d_by_x:loc_D2D2↑p
 ; ---------------------------------------------------------------------------
 ; IGNITION DWELL calculation - the head of calc_4ms_corrections.
 ;
-;   var_ign_dwell_offset = table_dwell_battery(var_adc_battery)
+;   var_ign_dwell = table_dwell_battery(var_adc_battery)
 ;                          * table_dwell_rpm(RPM) / 32
-;   var_ign_dwell_min    = table_dwell_min_rpm(RPM)
+;   var_ign_off_time_min = table_ign_off_time_min_rpm(RPM)
 ;
 ; Dwell is compensated for BOTH battery voltage and engine speed, which is
 ; the expected shape: a weaker battery charges the coil more slowly and so
-; needs longer dwell, and the available window shrinks with RPM. Remember
-; var_adc_battery runs INVERSELY to voltage (see its declaration), so a
-; larger ADC byte means a lower supply.
+; needs longer dwell, and the available window shrinks with RPM.
+; var_adc_battery RISES with voltage, so a larger ADC byte means a stronger
+; supply. The third table is the minimum time the coil must stay OFF after a
+; spark before charging may start again.
 ;
 ; It then restores var_flags_4E from var_flags_4E_saved and takes a third
 ; lookup, table_ign_corr_rpm indexed by var_rpm_div_25, into var_temp_7A for the
@@ -16034,11 +15989,11 @@ loc_EA2D:							; CODE XREF: calc_4ms_corrections+3↑j
 				mul	a, var_temp_w
 				jsr	divide_rD_32
 
-				st	d, var_ign_dwell_offset
-				ld	y, #table_dwell_min_rpm
+				st	d, var_ign_dwell
+				ld	y, #table_ign_off_time_min_rpm
 				jsr	table_rpm_pair_interpolate
 
-				st	a, var_ign_dwell_min
+				st	a, var_ign_off_time_min
 				ld	a, var_flags_4E_saved
 				st	a, var_flags_4E
 				ld	y, #table_ign_corr_rpm
@@ -16056,7 +16011,7 @@ loc_EA2D:							; CODE XREF: calc_4ms_corrections+3↑j
 
 loc_EA6A:							; CODE XREF: calc_4ms_corrections+3C↑j
 				setb	bit0, var_flags_4E
-				clr	var_overrun_advance
+				clr	var_overrun_retard
 
 loc_EA6E:							; CODE XREF: calc_4ms_corrections+46↑j
 				cmp	#0D2h, var_ect
@@ -16080,10 +16035,10 @@ loc_EA7A:							; CODE XREF: calc_4ms_corrections+54↑j
 				cmp	a, var_temp_7A
 				bcs	loc_EA95
 
-				ld	y, #table_overrun_advance
+				ld	y, #table_overrun_retard
 				jsr	table_rpm_pair_interpolate
 
-				st	a, var_overrun_advance
+				st	a, var_overrun_retard
 				clrb	bit0, var_flags_4E
 
 loc_EA95:							; CODE XREF: calc_4ms_corrections:loc_EA7A↑j
@@ -16096,45 +16051,45 @@ loc_EA95:							; CODE XREF: calc_4ms_corrections:loc_EA7A↑j
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
-; Decay var_overrun_advance by 9 per call, clamped at 0
+; Decay var_overrun_retard by 9 (1 deg) per call, clamped at 0
 ; ---------------------------------------------------------------------------
 ; Reads: (none)
-; Writes: var_overrun_advance
+; Writes: var_overrun_retard
 ; ---------------------------------------------------------------------------
-decay_overrun_advance:						; CODE XREF: calc_4ms_corrections:loc_EC33↓p
-				ld	a, var_overrun_advance
+decay_overrun_retard:						; CODE XREF: calc_4ms_corrections:loc_EC33↓p
+				ld	a, var_overrun_retard
 				beq	locret_EAA2		; Already zero: nothing to do
 				sub	a, #09h			; Subtract 9 (decay step per 4ms)
 				bcc	loc_EAA0		; No underflow: store result
 				clr	a			; Underflow: clamp to 0
 
-loc_EAA0:							; CODE XREF: decay_overrun_advance+6↑j
-				st	a, var_overrun_advance
+loc_EAA0:							; CODE XREF: decay_overrun_retard+6↑j
+				st	a, var_overrun_retard
 
-locret_EAA2:							; CODE XREF: decay_overrun_advance+2↑j
+locret_EAA2:							; CODE XREF: decay_overrun_retard+2↑j
 				ret
 
-; End of function decay_overrun_advance
+; End of function decay_overrun_retard
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
-; Clamp var_overrun_advance to max 0x2B (43), return result in A
+; Clamp var_overrun_retard to max 0x2B (43 = 5 deg), return result in A
 ; ---------------------------------------------------------------------------
-; Reads: var_overrun_advance
+; Reads: var_overrun_retard
 ; Writes: (none)
 ; ---------------------------------------------------------------------------
-clamp_overrun_advance:						; CODE XREF: calc_4ms_corrections:loc_EEBD↓p
-				ld	a, var_overrun_advance
-				cmp	a, #2Bh			; var_overrun_advance <= 0x2B (43)?
+clamp_overrun_retard:						; CODE XREF: calc_4ms_corrections:loc_EEBD↓p
+				ld	a, var_overrun_retard
+				cmp	a, #2Bh			; var_overrun_retard <= 0x2B (43)?
 				ble	locret_EAAB		; Yes: return as-is
 				ld	a, #2Bh			; No: return clamped value
 
-locret_EAAB:							; CODE XREF: clamp_overrun_advance+4↑j
+locret_EAAB:							; CODE XREF: clamp_overrun_retard+4↑j
 				ret
 
-; End of function clamp_overrun_advance
+; End of function clamp_overrun_retard
 
 ; ───────────────────────────────────────────────────────────────────────────
 ; START	OF FUNCTION CHUNK FOR calc_4ms_corrections
@@ -16284,24 +16239,24 @@ loc_EB54:							; CODE XREF: calc_4ms_corrections+121↑j
 
 ; ---------------------------------------------------------------------------
 ; Reads: var_cnt_D9, var_ect_unk_160, var_flags_46, var_flags_4E,
-; var_gearing, var_ign_knock_retard_base, var_rpm_div_25, var_rpm_x_5p12,
+; var_gearing, var_ign_base_advance, var_rpm_div_25, var_rpm_x_5p12,
 ;    var_tps
-; Writes: var_ign_min_cand, var_cnt_DA, var_cyl_rpm_delta, var_cyl_rpm_filtered,
-; var_idle_timing_ramp, var_ign_timing_min, var_rpm_div25_prev,
+; Writes: var_ign_transient_limit_cand, var_cnt_DA, var_cyl_rpm_delta, var_cyl_rpm_filtered,
+; var_idle_timing_ramp, var_ign_transient_limit, var_rpm_div25_prev,
 ; var_rpm_ne_sum3, var_rpm_ne_sum3_prev
 ; Calls: calc_rpm, mult_rBrX2, table_rB_fixed4_interpolate,
 ;    table_rB_fixed_32_interpolate
 ; ---------------------------------------------------------------------------
-calc_ign_timing_min:						; CODE XREF: calc_4ms_corrections+552↓p
+calc_ign_transient_limit:					; CODE XREF: calc_4ms_corrections+552↓p
 				tbbc	bit3, var_flags_4E, loc_EB66
 
-				ld	b, var_ign_knock_retard_base
+				ld	b, var_ign_base_advance
 				ld	y, #table_idle_ramp_from_knock
 				jsr	table_rB_fixed_32_interpolate
 
 				st	a, var_idle_timing_ramp
 
-loc_EB66:							; CODE XREF: calc_ign_timing_min↑j
+loc_EB66:							; CODE XREF: calc_ign_transient_limit↑j
 				ld	d, var_rpm_x_5p12
 				cmp	d, #5400h
 				bcc	loc_EB70
@@ -16309,7 +16264,7 @@ loc_EB66:							; CODE XREF: calc_ign_timing_min↑j
 				jsr	calc_rpm
 
 
-loc_EB70:							; CODE XREF: calc_ign_timing_min+14↑j
+loc_EB70:							; CODE XREF: calc_ign_transient_limit+14↑j
 				st	d, var_rpm_ne_sum3
 				mov	d, x
 				sub	d, var_rpm_ne_sum3_prev
@@ -16321,12 +16276,12 @@ loc_EB70:							; CODE XREF: calc_ign_timing_min+14↑j
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-loc_EB7E:							; CODE XREF: calc_ign_timing_min+20↑j
+loc_EB7E:							; CODE XREF: calc_ign_transient_limit+20↑j
 				clr	b
 				ld	a, var_rpm_div_25
 				st	a, var_rpm_div25_prev
 
-loc_EB84:							; CODE XREF: calc_ign_timing_min+25↑j
+loc_EB84:							; CODE XREF: calc_ign_transient_limit+25↑j
 				st	b, var_cyl_rpm_delta
 				st	x, var_rpm_ne_sum3_prev
 				tbbs	bit2, var_flags_46, loc_EBAB
@@ -16337,7 +16292,7 @@ loc_EB84:							; CODE XREF: calc_ign_timing_min+25↑j
 
 				clr	a
 
-loc_EB95:							; CODE XREF: calc_ign_timing_min+3B↑j
+loc_EB95:							; CODE XREF: calc_ign_transient_limit+3B↑j
 				cmp	a, #0Eh
 				bcc	loc_EBAB
 
@@ -16354,20 +16309,20 @@ loc_EB95:							; CODE XREF: calc_ign_timing_min+3B↑j
 				bcs	loc_EBB3
 
 
-loc_EBAB:							; CODE XREF: calc_ign_timing_min+33↑j
-								; calc_ign_timing_min+40↑j	...
+loc_EBAB:							; CODE XREF: calc_ign_transient_limit+33↑j
+								; calc_ign_transient_limit+40↑j	...
 				ld	d, #0FFFEh
 				st	a, var_cyl_rpm_filtered
 				st	b, var_cnt_DA
 
-loc_EBB3:							; CODE XREF: calc_ign_timing_min+52↑j
+loc_EBB3:							; CODE XREF: calc_ign_transient_limit+52↑j
 				ld	b, var_cyl_rpm_delta
 				sub	b, var_cyl_rpm_filtered
 				bcc	loc_EBBC
 
 				clr	b
 
-loc_EBBC:							; CODE XREF: calc_ign_timing_min+62↑j
+loc_EBBC:							; CODE XREF: calc_ign_transient_limit+62↑j
 				ld	y, #table_unk_C2DB
 				jsr	table_rB_fixed_32_interpolate
 
@@ -16380,36 +16335,36 @@ loc_EBBC:							; CODE XREF: calc_ign_timing_min+62↑j
 				pull	x
 				jsr	mult_rBrX2
 
-				sub	a, var_ign_knock_retard_base
+				sub	a, var_ign_base_advance
 				bcs	loc_EBD6
 
 				clr	a
 
-loc_EBD6:							; CODE XREF: calc_ign_timing_min+7C↑j
+loc_EBD6:							; CODE XREF: calc_ign_transient_limit+7C↑j
 				neg	a
-				st	a, var_ign_min_cand
+				st	a, var_ign_transient_limit_cand
 				cmp	a, var_idle_timing_ramp
 				ble	loc_EBE2
 
 				ld	a, var_idle_timing_ramp
 
-loc_EBE2:							; CODE XREF: calc_ign_timing_min+86↑j
+loc_EBE2:							; CODE XREF: calc_ign_transient_limit+86↑j
 				add	a, var_ect_unk_160
 				bcc	loc_EBE9
 
 				ld	a, #0FFh
 
-loc_EBE9:							; CODE XREF: calc_ign_timing_min+8E↑j
+loc_EBE9:							; CODE XREF: calc_ign_transient_limit+8E↑j
 				cmp	a, #00h
 				bcc	loc_EBEF
 
 				ld	a, #00h
 
-loc_EBEF:							; CODE XREF: calc_ign_timing_min+94↑j
-				st	a, var_ign_timing_min
+loc_EBEF:							; CODE XREF: calc_ign_transient_limit+94↑j
+				st	a, var_ign_transient_limit
 				ret
 
-; End of function calc_ign_timing_min
+; End of function calc_ign_transient_limit
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
@@ -16427,11 +16382,12 @@ loc_EBEF:							; CODE XREF: calc_ign_timing_min+94↑j
 ;   only activates in a clean idle state with no competing corrections.
 ;
 ; When active: var_idle_timing_ramp += 4 per 4ms, saturated at 0xFF.
-; This ramp is used by calc_ign_timing_min to compute var_ign_timing_min:
-;   var_ign_timing_min = min(var_idle_timing_ramp, var_ign_min_cand) + var_ect_unk_160
-;   Higher ramp = higher minimum timing = more advance enforced at idle.
-; The effect is that ignition advance is progressively raised during stable
-; idle until the idle speed stabilises (ISCV closes, ramp stops or decays).
+; This ramp is used by calc_ign_transient_limit to compute var_ign_transient_limit:
+;   var_ign_transient_limit = min(var_idle_timing_ramp, var_ign_transient_limit_cand) + var_ect_unk_160
+;   The result is an UPPER limit on advance (iv6_ne_process takes the lower of
+;   it and the base advance), so a higher ramp ALLOWS more advance.
+; The effect is that the permitted advance is progressively raised during stable
+; idle until it no longer limits.
 ; ---------------------------------------------------------------------------
 
 ; ---------------------------------------------------------------------------
@@ -16516,7 +16472,7 @@ loc_EC24:							; CODE XREF: calc_4ms_corrections:loc_EB54↑j
 ; ───────────────────────────────────────────────────────────────────────────
 
 loc_EC33:							; CODE XREF: calc_4ms_corrections+20C↑j
-				jsr	decay_overrun_advance
+				jsr	decay_overrun_retard
 
 				ld	a, var_ect
 				cmp	#32h, var_rpm_x_5p12
@@ -16538,7 +16494,7 @@ loc_EC41:							; CODE XREF: calc_4ms_corrections+219↑j
 
 loc_EC4D:							; CODE XREF: calc_4ms_corrections+21D↑j
 								; calc_4ms_corrections+221↑j
-				ld	a, var_open_loop_ign_corr
+				ld	a, var_ign_ect_corr
 				sub	a, #80h
 				beq	loc_EC91
 
@@ -16607,7 +16563,7 @@ loc_EC91:							; CODE XREF: calc_4ms_corrections+230↑j
 
 loc_EC93:							; CODE XREF: calc_4ms_corrections+23E↑j
 								; calc_4ms_corrections+266↑j
-				st	a, var_open_loop_ign_corr
+				st	a, var_ign_ect_corr
 				ld	a, var_flags_4E_temp
 				st	a, var_flags_4E
 				ld	a, #55h
@@ -16933,7 +16889,7 @@ loc_EDC1:							; CODE XREF: calc_4ms_corrections+368↑j
 ; index is va_ne_count_2 >> 4 masked to 2 bits, i.e. the cylinder field of
 ; the NE counter - scales the stored deviation by 7, and differences
 ; var_ne_sum3 against var_ne_sum3_prev, which is the change in the
-; 45-degree crank period. That difference is how fast the crank sped up or
+; 180-degree crank period. That difference is how fast the crank sped up or
 ; slowed down over this cylinder's firing interval: a roughness measure.
 ;
 ; PARTIALLY TRACED. The measurement above is confirmed. The tail - which
@@ -17184,9 +17140,9 @@ locret_EEBC:							; CODE XREF: check_clear_speed_limiter_rev↑j
 ; START	OF FUNCTION CHUNK FOR calc_4ms_corrections
 
 loc_EEBD:							; CODE XREF: calc_4ms_corrections+46F↑j
-				jsr	clamp_overrun_advance
+				jsr	clamp_overrun_retard
 
-				add	a, dmatx_ign_corr_cpu2
+				add	a, dmatx_knock_retard_applied
 				bcc	loc_EEC7
 
 				ld	a, #0FFh
@@ -17209,7 +17165,7 @@ loc_EED4:							; CODE XREF: calc_4ms_corrections+4AA↑j
 				ld	a, #0FFh
 
 loc_EEDB:							; CODE XREF: calc_4ms_corrections+4B5↑j
-				st	a, dmatx_knock_retard
+				st	a, dmatx_total_retard
 				ld	a, var_flags_4E_copy_2
 				st	a, var_flags_4E
 				cmp	#135, var_rpm_delta
@@ -17320,7 +17276,7 @@ loc_EF48:							; CODE XREF: calc_4ms_corrections+508↑j
 				st	a, var_flags_4E_copy_2
 				clr	a
 				ld	b, var_lambda_ign_corr
-				add	b, var_open_loop_ign_corr
+				add	b, var_ign_ect_corr
 				rolc	a
 				add	b, dmarx_knock_unk_239
 				addc	a, #00h
@@ -17341,10 +17297,10 @@ loc_EF6A:							; CODE XREF: calc_4ms_corrections+53B↑j
 				ld	b, #00h
 
 loc_EF6C:							; CODE XREF: calc_4ms_corrections+546↑j
-				st	b, var_ign_knock_retard_base
+				st	b, var_ign_base_advance
 				ld	a, var_flags_4E_copy_1D3
 				st	a, var_flags_4E
-				jsr	calc_ign_timing_min
+				jsr	calc_ign_transient_limit
 
 				tbbs	bit5, var_flags_40, loc_EF83
 
@@ -17370,23 +17326,23 @@ loc_EF87:							; CODE XREF: calc_4ms_corrections+55E↑j
 				ld	b, #40h
 
 loc_EF8F:							; CODE XREF: calc_4ms_corrections+563↑j
-				st	b, var_ign_cold_advance
+				st	b, var_ign_base_advance_ramped
 				jmp	locret_EFB0
 
 ; ───────────────────────────────────────────────────────────────────────────
 
 loc_EF95:							; CODE XREF: calc_4ms_corrections+55B↑j
 								; calc_4ms_corrections:loc_EF87↑j ...
-				ld	b, var_ign_cold_advance
+				ld	b, var_ign_base_advance_ramped
 				add	b, #04h
 				bcs	loc_EFA1
 
-				cmp	b, var_ign_knock_retard_base
+				cmp	b, var_ign_base_advance
 				ble	loc_EFA4
 
 
 loc_EFA1:							; CODE XREF: calc_4ms_corrections+578↑j
-				ld	b, var_ign_knock_retard_base
+				ld	b, var_ign_base_advance
 
 loc_EFA4:							; CODE XREF: calc_4ms_corrections+57D↑j
 				tbbc	bit0, var_io_input1, loc_EFAD ;	Jump if	STA low	(starter not running)
@@ -17398,7 +17354,7 @@ loc_EFA4:							; CODE XREF: calc_4ms_corrections+57D↑j
 
 loc_EFAD:							; CODE XREF: calc_4ms_corrections:loc_EFA4↑j
 								; calc_4ms_corrections+587↑j
-				st	b, var_ign_cold_advance
+				st	b, var_ign_base_advance_ramped
 
 locret_EFB0:							; CODE XREF: calc_4ms_corrections+20E↑j
 								; calc_4ms_corrections+570↑j
@@ -17411,8 +17367,8 @@ locret_EFB0:							; CODE XREF: calc_4ms_corrections+20E↑j
 ; ---------------------------------------------------------------------------
 ; NE (engine speed) pulse interrupt handler
 ;
-; Triggered on each NE pulse from the distributor (24 pulses per revolution:
-; 6 pulses per cylinder x 4 cylinders).
+; Triggered on each NE pulse from the distributor: 24 pulses per engine cycle
+; (720 crank deg), so 30 deg each - 6 pulses per cylinder x 4 cylinders.
 ;
 ; var_ne_count encoding:
 ;   bits 3..0 = position counter within cylinder (0..5, 6 positions)
@@ -17649,7 +17605,7 @@ int_vector_e_ne_F04F:						; CODE XREF: ROM:F01E↑j
 ;
 ; Runs once per NE (crank position) pulse, so its rate scales with engine
 ; speed - unlike iv6_4ms_process, which is fixed-rate. Broadly it: fires any
-; due cold-start injection, measures the NE period into the three-entry ring
+; due priming shot, measures the NE period into the three-entry ring
 ; buffer (var_ne_0/1/2) from the ASR2 4us timestamp, derives RPM, computes
 ; ignition advance for this crank position and schedules the coil via the
 ; CPR0 comparator, and drives the injectors for the cylinder this position
@@ -17660,16 +17616,16 @@ int_vector_e_ne_F04F:						; CODE XREF: ROM:F01E↑j
 ; Reads: ASR2, CPR0, var_ne_count, va_ne_count_2, var_ne_0/1/2,
 ;   var_rpm_x_5p12, var_rpm_div_25, var_cnt_C7, var_flags_40, var_flags_46,
 ;   var_flags_4D, var_io_input1, var_ign_advance_max, var_ign_advance_trim,
-;   var_ign_cold_advance, var_ign_dwell_offset, var_ign_knock_retard_base,
-;   var_ign_timing_min, dmarx_ign_retard_hi, dmarx_ign_retard_lo,
-;   dmatx_knock_retard
+;   var_ign_base_advance_ramped, var_ign_dwell, var_ign_base_advance,
+;   var_ign_transient_limit, dmarx_ign_cyl_advance_hi, dmarx_ign_cyl_advance_lo,
+;   dmatx_total_retard
 ; Writes: DOUT, var_asr2_time, var_prev_asr2_time, var_ne_sum3,
 ;   var_ign_advance_raw, var_ign_nr_pulses, var_ign_temp,
 ;   var_ign_timing_div_2, var_ignition_flags, var_schedule_flag_41,
 ;   dmatx_ign_obd
-; Calls: injector_cold_start, clear_ne_sync_errors, mult_rBrX, ignition_timing_to_cpr,
-;   ignition_schedule_on, ignition_schedule_off, ignition_set_immediate,
-;   ignition_update_off_time
+; Calls: injector_prime_warm, clear_ne_sync_errors, mult_rBrX, ignition_timing_to_cpr,
+;   ignition_schedule_spark, ignition_schedule_charge, ignition_set_immediate,
+;   ignition_calc_charge_start
 ; ---------------------------------------------------------------------------
 
 iv6_ne_process:							; CODE XREF: int_vector_6_sw_int+8↓p
@@ -17677,7 +17633,7 @@ iv6_ne_process:							; CODE XREF: int_vector_6_sw_int+8↓p
 ; FUNCTION CHUNK AT F26F SIZE 000000FA BYTES
 ; FUNCTION CHUNK AT F3AF SIZE 0000001E BYTES
 
-				jsr	injector_cold_start
+				jsr	injector_prime_warm
 
 				jsr	clear_ne_sync_errors
 
@@ -17686,14 +17642,14 @@ iv6_ne_process:							; CODE XREF: int_vector_6_sw_int+8↓p
 ;
 ; ASR2 is used as the timing source for NE pulses (4 us resolution, TIMERC/8).
 ; On each NE interrupt, the current ASR2 timestamp is captured and the period
-; since the previous NE pulse is computed. Three consecutive periods are stored
-; in a ring buffer (var_ne_0, var_ne_1, var_ne_2), each 2 bytes, 4 us units.
+; is computed at every SECOND pulse (positions 0, 2 and 4), so each stored
+; period spans two NE pulses = 60 crank degrees. The last three are kept in
+; a ring buffer (var_ne_0, var_ne_1, var_ne_2), each 2 bytes, 4 us units.
 ;
 ; var_ne_sum3 = var_ne_0 + var_ne_1 + var_ne_2
-;            = total time for 3 consecutive NE pulses
-;            = time for 3/24 of a revolution = 1/8 revolution = 45 degrees
+;            = time for 6 NE pulses = 180 crank degrees = 1/2 revolution
 ;
-; Maximum period clamped to 0x5500 (= 85,760 us = ~176 RPM minimum)
+; Maximum period clamped to 0x5500 (= 87 ms per 60 deg = ~115 RPM minimum)
 ; This prevents stale/invalid periods at very low engine speeds.
 ; ---------------------------------------------------------------------------
 
@@ -17703,10 +17659,10 @@ iv6_ne_process:							; CODE XREF: int_vector_6_sw_int+8↓p
 				ld	b, var_ne_count		; B = current NE position counter
 				bpz	bg_ne_process_F06B	; If ne_count >= 0 (valid), skip
 
-				ld	a, #08h			; ne_count invalid (0xFF): use default slot offset
+				ld	a, #08h			; ne_count invalid (0xFF): reload the timer with 8 instead of 0
 
 bg_ne_process_F06B:						; CODE XREF: iv6_ne_process+E↑j
-				xch	a, var_cnt_C7		; Swap A with saved slot counter
+				xch	a, var_cnt_C7		; A = 8ms ticks since the last NE pulse; restart the timer
 				xch	b, va_ne_count_2	; Swap B with previous ne_count
 				cmpz	b			; Was previous ne_count valid (>= 0)?
 				bmi	bg_ne_process_F08E	; No (0xFF): skip period measurement, just update prev time
@@ -17714,23 +17670,23 @@ bg_ne_process_F06B:						; CODE XREF: iv6_ne_process+E↑j
 ; Determine which ring buffer slot to write based on position counter bits 0..2
 				ld	b, va_ne_count_2
 				and	b, #07h			; B = position bits 0..2 (selects ring buffer slot)
-				cmpb	b, #01h			; Only update ring buffer on slot 1 (every 3rd NE pulse)
-				bne	bg_ne_process_F099	; Not slot 1: skip ring buffer update
+				cmpb	b, #01h			; Odd position? (bit test, not a compare)
+				bne	bg_ne_process_F099	; Yes: periods are only taken at positions 0, 2 and 4
 
 ; Compute period of last NE interval and store in ring buffer
 				ld	y, #var_ne_0		; Y = base of ring buffer
-				add	y, b			; Y += slot index (2-byte entries, Y += 2 for slot 1)
-				cmp	a, #08h			; Check if error accumulator >= 8 (too many G1/G2 errors)
+				add	y, b			; Y += position (0/2/4 = the three 2-byte entries)
+				cmp	a, #08h			; More than ~66ms since the last NE pulse?
 				bcc	bg_ne_process_F08A	; Yes: use maximum period (clamp)
 
 				mov	x, d			; X = current ASR2 timestamp (preserve)
-				sub	d, var_prev_asr2_time	; D = current - previous timestamp = NE period (4 us units)
+				sub	d, var_prev_asr2_time	; D = current - previous timestamp = time for 60 deg (4 us units)
 				cmp	a, #55h			; Is period high byte < 0x55 (period < 0x5500 = 85,760 us)?
 				bcs	bg_ne_process_F08D	; Yes: period is valid, store it
 
 
 bg_ne_process_F08A:						; CODE XREF: iv6_ne_process+27↑j
-				ld	d, #5500h		; Clamp period to maximum (0x5500 = ~176 RPM)
+				ld	d, #5500h		; Clamp period to maximum (0x5500 = ~115 RPM)
 
 bg_ne_process_F08D:						; CODE XREF: iv6_ne_process+2F↑j
 				st	d, [y]			; Store NE period into ring buffer slot; Y auto-increments
@@ -17738,11 +17694,11 @@ bg_ne_process_F08D:						; CODE XREF: iv6_ne_process+2F↑j
 bg_ne_process_F08E:						; CODE XREF: iv6_ne_process+17↑j
 				st	x, var_prev_asr2_time	; Update previous timestamp for next interrupt
 
-; Compute var_ne_sum3 = sum of 3 NE periods = time for 1/8 revolution (45 degrees)
+; Compute var_ne_sum3 = sum of three 60-degree periods = time for 180 degrees
 				ld	d, var_ne_0		; D = period 0
 				add	d, var_ne_1		; D += period 1
 				add	d, var_ne_2		; D += period 2
-				st	d, var_ne_sum3		; var_ne_sum3 = time for 3 NE pulses (45 deg) in 4 us units
+				st	d, var_ne_sum3		; var_ne_sum3 = time for 180 crank deg in 4 us units
 
 bg_ne_process_F099:						; CODE XREF: iv6_ne_process+1F↑j
 				ld	b, va_ne_count_2
@@ -17765,7 +17721,7 @@ bg_ne_process_F0A7:						; CODE XREF: iv6_ne_process+4A↑j
 
 				tbbs	bit2, var_ignition_flags, bg_ne_process_F0DF
 
-; dwell	angle adjustment
+; Charge-start adjustment: at position 4, below 1500 RPM, recompute it from the newest period
 				cmp	#3Ch, var_rpm_div_25
 				bcc	bg_ne_process_F0DF
 
@@ -17782,17 +17738,17 @@ bg_ne_process_F0A7:						; CODE XREF: iv6_ne_process+4A↑j
 
 				add	d, var_ne_2
 
-; Dwell pre-positioning: compute approximate fire time from NE position
+; Spark time estimated from the NE position, then dwell subtracted
 bg_ne_process_F0C9:						; CODE XREF: iv6_ne_process+6C↑j
-				sub	d, #0035h		; Subtract 0x35 (timing reference offset)
-				add	d, var_prev_asr2_time	; D = absolute fire time (referenced to crank pulse)
-				sub	d, var_ign_dwell_offset	; Subtract dwell compensation
-				mov	d, x			; X = proposed fire time
+				sub	d, #0035h		; Subtract 0x35 (212us, allows for hardware delay)
+				add	d, var_prev_asr2_time	; D = absolute spark time (referenced to crank pulse)
+				sub	d, var_ign_dwell	; D = charge start = spark time - dwell
+				mov	d, x			; X = proposed charge start
 				di				; Atomic CPR0 check
 				cmp	d, CPR0			; Is proposed time already past CPR0?
 				bpz	bg_ne_process_F0DE	; No: leave CPR0 alone
-				tbbc	bit0, var_ignition_flags, bg_ne_process_F0DE ; Fire not yet scheduled: skip
-				jsr	ignition_schedule_off	; Reschedule fire at new time
+				tbbc	bit0, var_ignition_flags, bg_ne_process_F0DE ; Charging already started, or not scheduled: skip
+				jsr	ignition_schedule_charge	; Reschedule the charge start
 
 
 bg_ne_process_F0DE:						; CODE XREF: iv6_ne_process+7D↑j
@@ -17805,35 +17761,35 @@ bg_ne_process_F0DF:						; CODE XREF: iv6_ne_process+50↑j
 				pull	b			; B = NE position bits 2..0
 				tbbc	bit2, var_ignition_flags, loc_F10B ; Normal mode: branch to position handler
 
-; Limp/fault mode: apply fixed 0-degree timing
+; Cranking / very low RPM: switch the coil directly from NE pulses
 				cmp	b, #03h			; Position 3?
 				bne	bg_ne_process_F0E9
-				clrb	bit4, var_ignition_flags ; Clear fixed-dwell flag at position 3
+				clrb	bit4, var_ignition_flags ; Clear the changeover hold-off at position 3
 
 bg_ne_process_F0E9:						; CODE XREF: iv6_ne_process+8C↑j
-				tbbs	bit4, var_ignition_flags, bg_ne_process_F108 ; Fixed dwell active: skip
+				tbbs	bit4, var_ignition_flags, bg_ne_process_F108 ; Changeover hold-off active: skip
 
-; Force 0-degree timing (limp mode / fault condition)
-				ld	a, #2Bh			; 0x2B = 0 degrees BTDC reference value
-				st	a, var_ign_timing_div_2	; Store fixed zero-degree timing
-				ld	a, #4Bh			; 0x4B = 0 degrees in OBD1 format
+; Report the timing this gives: about 5 deg BTDC
+				ld	a, #2Bh			; 0x2B = 5 deg BTDC (0.234 * 43 - 5)
+				st	a, var_ign_timing_div_2	; Store fixed 5 deg timing
+				ld	a, #4Bh			; 0x4B = 5 deg BTDC in OBD1 format
 				st	a, dmatx_ign_obd	; Store for OBD diagnostic output
 				cmpz	b			; Position 0?
 				bne	bg_ne_process_F0FE	; No: check position 5
 
-; Position 0 in fault mode: turn coil ON immediately (start charging)
+; Position 0 in this mode: end charging now = spark
 				di
-				clrb	bit0, DOUT		; DOUT.0=0: coil on immediately
+				clrb	bit0, DOUT		; DOUT.0=0: coil released = spark
 				bra	bg_ne_process_F105
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; Position 5 in fault mode: turn coil OFF immediately (fire spark)
+; Position 5 in this mode: start charging now (30 deg of dwell)
 bg_ne_process_F0FE:						; CODE XREF: iv6_ne_process+9E↑j
 				cmp	b, #05h
 				bne	bg_ne_process_F108
 				di
-				setb	bit0, DOUT		; DOUT.0=1: coil off = spark fires immediately
+				setb	bit0, DOUT		; DOUT.0=1: coil starts charging
 
 bg_ne_process_F105:						; CODE XREF: iv6_ne_process+A3↑j
 				jsr	ignition_set_immediate	; Arm CPR0 = TIMER + 16us
@@ -17849,17 +17805,17 @@ bg_ne_process_F108:						; CODE XREF: iv6_ne_process:bg_ne_process_F0E9↑j
 loc_F10B:							; CODE XREF: iv6_ne_process+87↑j
 				mov	d, y			; Restore Y (NE count from earlier)
 				cmp	b, #01h
-				beq	loc_F117		; Position 1: use cold advance value
+				beq	loc_F117		; Position 1: use the ramped advance value
 				cmp	b, #03h
-				beq	loc_F11E		; Position 3: use computed advance
-				jmp	loc_F1E7		; Other positions: dwell on-time scheduling
+				beq	loc_F11E		; Position 3: use the latest base advance
+				jmp	loc_F1E7		; Other positions: spark time scheduling
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; Position 1: load cold/cranking advance, clear pending flag
+; Position 1: load the ramped base advance, clear the pending spark flag
 loc_F117:							; CODE XREF: iv6_ne_process+B5↑j
-				ld	b, var_ign_cold_advance	; B = cold-start / cranking advance value
-				clrb	bit5, var_ignition_flags ; Clear pending on-time flag
+				ld	b, var_ign_base_advance_ramped	; B = ramped base advance
+				clrb	bit5, var_ignition_flags ; Clear pending spark flag
 				bra	loc_F121		; Join main timing path
 
 ; ───────────────────────────────────────────────────────────────────────────
@@ -17879,14 +17835,14 @@ loc_F121:							; CODE XREF: iv6_ne_process+C3↑j
 
 				tbbc	bit5, var_io_input1, loc_F142 ;	Jump forward if	not diagnostic check mode
 
-				ld	d, #00128		; Set fixed -10	ignition timing
+				ld	d, #00128		; Fixed 10 deg BTDC (0.1172 * 128 - 5)
 				bra	loc_F13A
 
 ; ───────────────────────────────────────────────────────────────────────────
 
 loc_F137:							; CODE XREF: iv6_ne_process+CA↑j
 								; iv6_ne_process+D0↑j
-				ld	d, #00086		; Set fixed -5 ignition	timing
+				ld	d, #00086		; Fixed 5 deg BTDC (0.1172 * 86 - 5)
 
 loc_F13A:							; CODE XREF: iv6_ne_process+DC↑j
 				mov	d, x
@@ -17899,19 +17855,19 @@ loc_F13A:							; CODE XREF: iv6_ne_process+DC↑j
 
 loc_F142:							; CODE XREF: iv6_ne_process+CD↑j
 								; iv6_ne_process+D3↑j ...
-				cmp	b, var_ign_timing_min
+				cmp	b, var_ign_transient_limit
 				bcs	loc_F14A
 
-				ld	b, var_ign_timing_min
+				ld	b, var_ign_transient_limit
 
 loc_F14A:							; CODE XREF: iv6_ne_process+EC↑j
 				clr	a
 				shl	d
 				st	d, var_ign_temp
 				clr	a
-				ld	b, var_ign_knock_retard_base
+				ld	b, var_ign_base_advance
 				shl	d
-				sub	b, dmatx_knock_retard
+				sub	b, dmatx_total_retard
 				subc	a, #00h
 				bcc	loc_F15C
 
@@ -17945,21 +17901,21 @@ loc_F16A:							; CODE XREF: iv6_ne_process+10C↑j
 
 loc_F17B:							; CODE XREF: iv6_ne_process+11E↑j
 				mov	d, x
-				ld	a, dmarx_ign_retard_hi
+				ld	a, dmarx_ign_cyl_advance_hi
 				cmp	#30h, va_ne_count_2
 				bcc	loc_F187
 
-				ld	a, dmarx_ign_retard_lo
+				ld	a, dmarx_ign_cyl_advance_lo
 
 loc_F187:							; CODE XREF: iv6_ne_process+129↑j
 				add	x, a
 				mov	x, d
 
 loc_F189:							; CODE XREF: iv6_ne_process+E7↑j
-				cmp	d, #01CDh		; Check	if ignition timing is less than	90 BTDC
+				cmp	d, #01CDh		; Check if ignition timing is less than 49 deg BTDC
 				ble	loc_F191		; Jump if it is
 
-				ld	d, #01CDh		; Clamp	to 90 BTDC
+				ld	d, #01CDh		; Clamp to 49 deg BTDC
 
 loc_F191:							; CODE XREF: iv6_ne_process+133↑j
 				mov	d, x			; Save ignition	timing into X
@@ -18036,7 +17992,7 @@ loc_F1C3:							; CODE XREF: iv6_ne_process+15F↑j
 loc_F1DD:							; CODE XREF: iv6_ne_process+180↑j
 				sub	d, #0035h
 				add	d, var_asr2_time
-				bsr	ignition_update_off_time
+				bsr	ignition_calc_charge_start
 
 				setb	bit0, var_ignition_flags
 
@@ -18048,8 +18004,8 @@ loc_F1DD:							; CODE XREF: iv6_ne_process+180↑j
 ; When it does fire it converts the timing through ignition_timing_to_cpr,
 ; then divides by 3 TWICE with an xch of var_ign_temp between the halves -
 ; splitting the NE interval into thirds to get finer angular resolution than
-; the 24-pulses-per-revolution NE signal alone provides. A fixed 0x35 is
-; subtracted and var_asr2_time added before ignition_schedule_on arms CPR0.
+; the 30-degree NE pulses alone provide. A fixed 0x35 is subtracted and
+; var_asr2_time added before ignition_schedule_spark arms CPR0.
 ; ---------------------------------------------------------------------------
 loc_F1E7:							; CODE XREF: iv6_ne_process+BB↑j
 				ld	d, var_ign_nr_pulses
@@ -18069,7 +18025,7 @@ loc_F1E7:							; CODE XREF: iv6_ne_process+BB↑j
 				ld	a, var_ign_temp
 				sub	d, #0035h
 				add	d, var_asr2_time
-				bsr	ignition_schedule_on
+				bsr	ignition_schedule_spark
 
 				bra	bg_ne_process_F26F
 
@@ -18080,141 +18036,142 @@ loc_F1E7:							; CODE XREF: iv6_ne_process+BB↑j
 
 
 ; ---------------------------------------------------------------------------
-; ignition_update_off_time: refine coil fire time against actual coil-on time
+; ignition_calc_charge_start (was ignition_update_off_time): work out when to
+; start charging the coil, then schedule it
 ;
-; Called after the coil charges to adjust the scheduled fire time based on
-; when the coil actually turned on (accounting for scheduling jitter).
-;
-; On entry: X = proposed coil fire time (CPR0 units, 4 us resolution)
-; Subtracts var_ign_dwell_offset (inductance/battery compensation).
-; If RPM too low (ne_sum3 >= 0x1D threshold): skip dwell check, fire immediately.
-; Otherwise: check actual elapsed dwell = proposed_time - var_ign_coil_on_time.
-;   If dwell >= var_ign_dwell_min * 2: use proposed time (dwell is adequate).
-;   If dwell < var_ign_dwell_min: extend to minimum dwell.
+; On entry: D = predicted spark time (CPR0 units, 4 us resolution)
+; Subtracts var_ign_dwell (charge time) to get the charge start.
+; Below about 1010 RPM (ne_sum3 high byte >= 0x1D): schedule it as it is.
+; Otherwise make sure the coil has been OFF long enough since the last spark:
+;   If charge start - var_ign_spark_time >= var_ign_off_time_min * 2: use it.
+;   If not: delay the charge start to var_ign_spark_time + that minimum.
 ; ---------------------------------------------------------------------------
 
 ; ---------------------------------------------------------------------------
-; Reads: ignition_schedule_off, var_ign_coil_on_time, var_ign_dwell_min,
-; var_ign_dwell_offset, var_ne_sum3
+; Reads: ignition_schedule_charge, var_ign_spark_time, var_ign_off_time_min,
+; var_ign_dwell, var_ne_sum3
 ; Writes: (none)
 ; ---------------------------------------------------------------------------
-ignition_update_off_time:					; CODE XREF: iv6_ne_process+18A↑p
+ignition_calc_charge_start:					; CODE XREF: iv6_ne_process+18A↑p
 								; int_vector_9_ignition+A2↓p
-				sub	d, var_ign_dwell_offset	; Subtract inductance/battery compensation
-				mov	d, x			; X = adjusted proposed fire time
-				cmp	#1Dh, var_ne_sum3	; RPM below minimum threshold (ne_sum3 >= 0x1D)?
-				bcc	ignition_schedule_off	; Yes: fire immediately, skip dwell check
+				sub	d, var_ign_dwell	; D = spark time - dwell = charge start
+				mov	d, x			; X = proposed charge start
+				cmp	#1Dh, var_ne_sum3	; Below about 1010 RPM (ne_sum3 high byte >= 0x1D)?
+				bcc	ignition_schedule_charge	; Yes: skip the off-time check
 
-				sub	d, var_ign_coil_on_time	; D = elapsed time since coil turned on
-				bmi	loc_F220		; If negative (fire time before on time): use minimum dwell
+				sub	d, var_ign_spark_time	; D = coil off time since the last spark
+				bmi	loc_F220		; Negative (before the last spark): use the minimum off time
 
-				shr	d			; D/2: compare half-elapsed against minimum
-				cmpz	a			; Is high byte zero (elapsed < 512 units)?
-				bne	ignition_schedule_off	; High byte non-zero: dwell is adequate
+				shr	d			; D/2: the minimum is in 8us units
+				cmpz	a			; Is high byte zero (off time < 512 units)?
+				bne	ignition_schedule_charge	; High byte non-zero: off time is adequate
 
-				cmp	b, var_ign_dwell_min	; B = elapsed/2 vs minimum dwell
-				bcc	ignition_schedule_off	; elapsed/2 >= min: dwell is adequate, fire at proposed time
+				cmp	b, var_ign_off_time_min	; B = off time/2 vs minimum off time
+				bcc	ignition_schedule_charge	; Adequate: charge at the proposed time
 
 
-loc_F220:							; CODE XREF: ignition_update_off_time+C↑j
-; Dwell too short: extend to minimum dwell
+loc_F220:							; CODE XREF: ignition_calc_charge_start+C↑j
+; Off time too short: delay the charge start
 				clr	a
-				ld	b, var_ign_dwell_min	; B = minimum dwell
-				shl	d			; D = var_ign_dwell_min << 1 (restore full units)
-				add	d, var_ign_coil_on_time	; Fire time = coil_on_time + minimum_dwell
-				mov	d, x			; X = extended fire time
-; End of function ignition_update_off_time
+				ld	b, var_ign_off_time_min	; B = minimum off time
+				shl	d			; D = var_ign_off_time_min << 1 (restore full units)
+				add	d, var_ign_spark_time	; Charge start = last spark + minimum off time
+				mov	d, x			; X = delayed charge start
+; End of function ignition_calc_charge_start
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
 ; ---------------------------------------------------------------------------
-; ignition_schedule_off: arm CPR0 to fire the spark (DOUT.0 = 1 via DOM)
+; ignition_schedule_charge (was ignition_schedule_off): arm CPR0 to START
+; CHARGING the coil (DOUT.0 = 1 via DOM)
 ;
-; On entry: X = requested coil fire time (CPR0 units)
-; Programs CPR0 to assert DOUT.0=1 (coil off = spark) when TIMER matches.
-; If coil is already off (DOUT.0=1): fire immediately (CPR0 = TIMER + 4).
-; If requested time has already passed: fire immediately.
+; On entry: X = requested charge start (CPR0 units)
+; Programs CPR0 to set DOUT.0=1 (coil charging) when TIMER matches.
+; If a charge is already armed (DOUT.0=1): when CPR0 has already matched, the
+; coil is charging and is left alone; otherwise CPR0 is first pushed about 1ms
+; out, so the old match cannot happen meanwhile, and then re-armed.
+; If the requested time has already passed: start charging immediately.
 ; ---------------------------------------------------------------------------
 
 ; ---------------------------------------------------------------------------
 ; Reads: TIMER, ignition_done, ignition_set_time
 ; Writes: CPR0, DOUT, var_ign_next_cpr
 ; ---------------------------------------------------------------------------
-ignition_schedule_off:						; CODE XREF: iv6_ne_process+82↑p
-								; ignition_update_off_time+7↑j ...
-				st	x, var_ign_next_cpr	; Save requested fire time
+ignition_schedule_charge:					; CODE XREF: iv6_ne_process+82↑p
+								; ignition_calc_charge_start+7↑j ...
+				st	x, var_ign_next_cpr	; Save requested charge start
 				di				; Disable interrupts (atomic CPR0 update)
-				tbbc	bit0, DOUT, loc_F23C	; DOUT.0=0 (coil on): arm for fire
+				tbbc	bit0, DOUT, loc_F23C	; DOUT.0=0 (no charge armed): arm it
 
-; Coil already off (DOUT.0=1): check if time has already passed
+; Charge already armed (DOUT.0=1): has it started yet?
 				ld	d, TIMER		; D = current timer value
 				add	d, #0004h		; D = now + 16us (minimum CPR0 lead time)
-				cmp	d, CPR0			; Is CPR0 already past?
-				bpz	ignition_done		; CPR0 still in future: leave it, re-enable and return
+				cmp	d, CPR0			; Has CPR0 matched, or is it about to?
+				bpz	ignition_done		; Yes: charging, leave it, re-enable and return
 
-				inc	a			; Force-set: increment A (marks immediate fire)
-				st	d, CPR0			; CPR0 = now + 16us (fire immediately)
+				inc	a			; D += 256 (about 1ms)
+				st	d, CPR0			; Move the old match out of the way while re-arming
 
-loc_F23C:							; CODE XREF: ignition_schedule_off+4↑j
-				setb	bit0, DOUT		; DOM: set DOUT.0=1 (coil off/spark) at CPR0 match
+loc_F23C:							; CODE XREF: ignition_schedule_charge+4↑j
+				setb	bit0, DOUT		; DOM: set DOUT.0=1 (start charging) at CPR0 match
 				bra	ignition_set_time	; Write var_ign_next_cpr - 4 to CPR0
 
-; End of function ignition_schedule_off
+; End of function ignition_schedule_charge
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
 ; ---------------------------------------------------------------------------
-; ignition_schedule_on: arm CPR0 to start coil charging (DOUT.0 = 0 via DOM)
+; ignition_schedule_spark (was ignition_schedule_on): arm CPR0 to FIRE THE
+; SPARK (DOUT.0 = 0 via DOM)
 ;
-; On entry: D = requested coil-on time (CPR0 units)
-; If var_ignition_flags.3 set (sequence in progress): call ignition_set_on_time now.
-; Otherwise: set var_ignition_flags.5 (pending on-time) and return.
-;   The pending flag is picked up by int_vector_9_ignition when the current
-;   spark event completes.
+; On entry: D = requested spark time (CPR0 units)
+; If var_ignition_flags.3 set (coil is charging): call ignition_arm_spark now.
+; Otherwise: set var_ignition_flags.5 (spark pending) and return.
+;   int_vector_9_ignition picks the pending spark up when charging starts.
 ; ---------------------------------------------------------------------------
 
 ; ---------------------------------------------------------------------------
 ; Reads: ignition_done
 ; Writes: var_ign_next_cpr, var_ignition_flags
 ; ---------------------------------------------------------------------------
-ignition_schedule_on:						; CODE XREF: iv6_ne_process+1AC↑p
-				st	d, var_ign_next_cpr	; Save requested coil-on time
+ignition_schedule_spark:					; CODE XREF: iv6_ne_process+1AC↑p
+				st	d, var_ign_next_cpr	; Save requested spark time
 				di				; Disable interrupts (atomic CPR0 update)
-				tbbs	bit3, var_ignition_flags, ignition_set_on_time ; Sequence active: arm immediately
+				tbbs	bit3, var_ignition_flags, ignition_arm_spark ; Coil is charging: arm the spark now
 
-				setb	bit5, var_ignition_flags ; Sequence not yet active: pend the on-time
+				setb	bit5, var_ignition_flags ; Not charging yet: leave the spark pending
 				bra	ignition_done		; Re-enable interrupts and return
 
-; End of function ignition_schedule_on
+; End of function ignition_schedule_spark
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
-; Arms DOUT.0=0 (coil on) via DOM at CPR0 match, clears pending on-time flag
+; Arms DOUT.0=0 (spark) via DOM at CPR0 match, clears the fallback spark flag
 ; ---------------------------------------------------------------------------
 ; Reads: TIMER, var_ign_next_cpr
 ; Writes: DOUT, var_ignition_flags
 ; ---------------------------------------------------------------------------
-ignition_set_on_time:						; CODE XREF: ignition_schedule_on+4↑j
+ignition_arm_spark:						; CODE XREF: ignition_schedule_spark+4↑j
 								; int_vector_9_ignition+E↓p
 				di				; Interrupts off (already off in most call paths)
-				clrb	bit0, DOUT		; DOM: set DOUT.0=0 (coil on) at CPR0 match
-				clrb	bit1, var_ignition_flags ; Clear 'on-time scheduled' flag
+				clrb	bit0, DOUT		; DOM: set DOUT.0=0 (spark) at CPR0 match
+				clrb	bit1, var_ignition_flags ; Clear 'fallback spark armed' flag
 
 ; Write var_ign_next_cpr - 16us to CPR0. If time already passed, fire immediately.
-ignition_set_time:						; CODE XREF: ignition_schedule_off+15↑j
+ignition_set_time:						; CODE XREF: ignition_schedule_charge+15↑j
 				ld	d, var_ign_next_cpr	; D = requested event time
 				sub	d, #0004h		; Subtract 16us (CPR0 must be set slightly early)
 				cmp	d, TIMER		; Has the time already passed?
 				bpz	loc_F25C		; No: write to CPR0 normally
 ; Time has passed: fall through to ignition_set_immediate
 
-; End of function ignition_set_on_time
+; End of function ignition_arm_spark
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
@@ -18228,12 +18185,12 @@ ignition_set_time:						; CODE XREF: ignition_schedule_off+15↑j
 ignition_set_immediate:						; CODE XREF: iv6_ne_process:bg_ne_process_F105↑p
 				ld	d, TIMER		; D = current timer value (fire as soon as possible)
 
-loc_F25C:							; CODE XREF: ignition_set_on_time+D↑j
+loc_F25C:							; CODE XREF: ignition_arm_spark+D↑j
 				add	d, #0004h		; D += 16us (CPR0 must lead the event by at least 16us)
 				st	d, CPR0			; Write event time to CPR0 (triggers int_vector_9_ignition)
 
-ignition_done:							; CODE XREF: ignition_schedule_off+E↑j
-								; ignition_schedule_on+9↑j
+ignition_done:							; CODE XREF: ignition_schedule_charge+E↑j
+								; ignition_schedule_spark+9↑j
 				ei				; Re-enable interrupts
 				ret
 
@@ -18246,18 +18203,18 @@ ignition_done:							; CODE XREF: ignition_schedule_off+E↑j
 ; ---------------------------------------------------------------------------
 ; ignition_timing_to_cpr: convert ignition advance (degrees) to CPR timer units
 ;
-; On entry: A = advance (integer part, scaled by 6)
-;           B = advance (fractional part)
-;           var_ne_sum3 = time for 45 crank degrees in 4us units
-;           var_ign_ne_frac = sub-NE fractional period for interpolation
+; On entry: A = angle, whole NE pulses (30 deg each)
+;           B = angle, fraction of an NE pulse (0.1172 deg per count)
+;           var_ne_sum3 = time for 180 crank degrees in 4us units
+;           var_ign_ne_frac = time for one 30-degree NE pulse
 ;
 ; Formula:
 ;   main = A * var_ne_sum3 / 6        integer part of timer offset
 ;   frac = B * var_ign_ne_frac / 256  sub-degree fractional correction
 ;   result = main + frac              total CPR offset in 4us units
 ;
-; The /6 relates to: ne_sum3 covers 45 degrees, and timing is stored
-; in units where 6 counts = 45/7.5 degrees, so A/6 * ne_sum3 = timer_units.
+; The /6 relates to: ne_sum3 covers 180 degrees = six 30-degree NE pulses,
+; and A counts whole NE pulses, so A/6 * ne_sum3 = timer units.
 ; Returns result in X (and D).
 ; ---------------------------------------------------------------------------
 
@@ -18653,7 +18610,7 @@ bg_ne_process_F3CC:						; CODE XREF: iv6_ne_process+367↑j
 ;           var_inj_battery_adjust is added inside injector_drive
 ;
 ; Used for non-sequential injection events:
-;   - Cold start pulse (injector_cold_start)
+;   - Priming shot (injector_prime_warm)
 ;   - Throttle pump shot (async_throttle_inject)
 ;   - Overrun end enrichment (inj_overrun_end)
 ;   - Warmup injection (injector_warmup)
@@ -18669,7 +18626,7 @@ bg_ne_process_F3CC:						; CODE XREF: iv6_ne_process+367↑j
 ; Calls: check_limiters_active, injector_drive
 ; ---------------------------------------------------------------------------
 injectors_batch_update:						; CODE XREF: divide_d_by_x+793↑p
-								; injector_cold_start:loc_CD60↑p ...
+								; injector_prime_warm:loc_CD60↑p ...
 				jsr	check_limiters_active	; Check fuel cut / limiter flags
 
 
@@ -18734,7 +18691,7 @@ injector_update:						; CODE XREF: iv6_ne_process+23B↑p
 ;
 ; Minimum PW: 0x0D (13 * 4us = 52us). Below this: skip (no injection).
 ; Battery compensation: var_inj_battery_adjust added to PW.
-; Maximum PW: ne_sum3 * 4 (= 180 crank degrees). Capped at 0xFFFF.
+; Maximum PW: ne_sum3 * 4 (= 720 crank degrees). Capped at 0xFFFF.
 ;
 ; Hardware mechanism (CPRn / DOUT / DOM):
 ;   - CPRn is loaded with TIMER + pulse_width (end-of-injection time)
@@ -18795,17 +18752,17 @@ loc_F427:							; CODE XREF: injector_drive+17↑j
 loc_F42C:							; CODE XREF: injector_drive:loc_F427↑j
 				push	d			; Save total pulse width
 				mov	s, x			; X = SP: X now addresses the pulse width on stack
-				ld	d, var_ne_sum3		; D = 45-degree period in 4us units
+				ld	d, var_ne_sum3		; D = 180-degree period in 4us units
 				cmp	d, #15625		; Cap ne_sum3 at 15625 (62.5ms, very low RPM)
 				ble	loc_F438
 				ld	d, #15625
 
 loc_F438:							; CODE XREF: injector_drive+33↑j
 				shl	d			; D *= 2
-				shl	d			; D *= 2 (total * 4 = 180 degree max in 4us units)
+				shl	d			; D *= 2 (total * 4 = 720 degree max in 4us units)
 				cmp	d, x + 00h		; Max PW (ne_sum3*4) < requested PW?
-				bcs	loc_F440		; Yes: use requested PW (already smaller)
-				ld	d, x + 00h		; No: clamp to maximum (180 degrees)
+				bcs	loc_F440		; Yes: use the maximum (720 degrees)
+				ld	d, x + 00h		; No: use requested PW (already smaller)
 
 loc_F440:							; CODE XREF: injector_drive+3C↑j
 ; Program CPRn and arm DOUT via DOM
@@ -18896,7 +18853,7 @@ loc_F46C:							; CODE XREF: check_limiters_active_2+5↑j
 ; ---------------------------------------------------------------------------
 ; knock_mcu_update: communicate with knock detection MCU on every NE pulse
 ;
-; Called from int_vector_e_ne (24x per revolution).
+; Called from int_vector_e_ne (24 times per 720 deg engine cycle).
 ; Performs two tasks depending on which NE position (0..5) we are at:
 ;
 ; POSITION 0 (ne_count bits 2..0 = 0):
@@ -18913,11 +18870,13 @@ loc_F46C:							; CODE XREF: check_limiters_active_2+5↑j
 ; POSITION 2 (ne_count bits 2..0 = 2):
 ;   - Decode accumulated var_knock_info and process:
 ;       Shift/rotate extracts 3-bit knock level:
-;         V clear           -> knock detected (RPM 700-7200 check, error accumulation)
-;         V set + C set     -> no knock (clear error flags)
-;         V set + C clear   -> borderline knock (RPM 2850-7200, increment counter)
-;       Persistent knock (count >= 3) + G1/G2 error -> set knock sensor error flags
-;       Excessive knock events (>= 12 cylinders) -> reset knock MCU via DOUT.2 pulse
+;         V clear           -> bad reply (counted at 700-7200 RPM)
+;         V set + C set     -> good reply (clear error flags)
+;         V set + C clear   -> no sensor signal (counted at 2850-7200 RPM)
+;       What each case means is inferred from what the code does with it.
+;       Missing signal 3 times, with knock control active -> knock sensor error
+;       6 bad replies in a row -> reset knock MCU via DOUT.2 pulse; 12 -> also
+;       set the knock MCU diagnostic error
 ;
 ; POSITIONS 3..5: nothing done, return immediately.
 ;
@@ -18993,61 +18952,61 @@ loc_F490:							; CODE XREF: knock_mcu_update+1C↑j
 
 loc_F4AC:							; CODE XREF: knock_mcu_update+38↑j
 ; shr x3 + rorc: extract knock level, set V/C flags for branching
-;   V clear        = knock detected
-;   V set + C set  = no knock
-;   V set + C clr  = borderline/severe knock
+;   V clear        = bad reply from the knock MCU (inferred)
+;   V set + C set  = good reply
+;   V set + C clr  = no sensor signal (inferred)
 				shr	b			; knock level >> 1
 				shr	b			; knock level >> 1
 				shr	b			; knock level >> 1 (3-bit level now in C and V flags)
 				rorc	b			; rotate through carry: V set if sign change
-				bvc	loc_F4D0		; V clear: knock detected
-				bcs	loc_F4FF		; V set + C set: no knock, clear errors
+				bvc	loc_F4D0		; V clear: bad reply
+				bcs	loc_F4FF		; V set + C set: good reply, clear errors
 
-; V set + C clear: borderline knock signal, RPM window 2850-7200
+; V set + C clear: no sensor signal, judged only at 2850-7200 RPM
 				cmp	#39h, var_rpm_x_5p12	; RPM < 2850?
 				bcs	loc_F508		; Yes: ignore
 				cmp	#90h, var_rpm_x_5p12	; RPM >= 7200?
 				bcc	loc_F508		; Yes: ignore
-				cmp	#03h, var_cnt_knock_signal ; Knock signal count >= 3?
-				bcc	loc_F4C7		; Yes: persistent knock, check for error
-				inc	var_cnt_knock_signal	; No: accumulate knock counter
+				cmp	#03h, var_cnt_knock_signal ; Already 3 in a row?
+				bcc	loc_F4C7		; Yes: persistent, set the error
+				inc	var_cnt_knock_signal	; No: count it
 				bra	loc_F508
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; Persistent knock (count >= 3): set error if G1/G2 error also present
+; Persistent (count >= 3): set the error if knock control is active
 loc_F4C7:							; CODE XREF: knock_mcu_update+52↑j
-				tbbc	bit7, var_diag_errors_5, loc_F508 ; Skip if no G1/G2 error
+				tbbc	bit7, var_diag_errors_5, loc_F508 ; Skip if knock control is not active
 				setb	bit5, var_flags_46	; Set knock sensor error flag
 				setb	bit0, var_error_flags2	; Set knock sensor error (diag)
 				bra	loc_F508
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; V clear: knock detected, RPM window 700-7200
+; V clear: bad reply, judged only at 700-7200 RPM
 loc_F4D0:							; CODE XREF: knock_mcu_update+41↑j
 				cmp	#0Eh, var_rpm_x_5p12	; RPM < 700?
 				bcs	loc_F508		; Yes: ignore
 				cmp	#90h, var_rpm_x_5p12	; RPM >= 7200?
 				bcc	loc_F508		; Yes: ignore
 				ld	b, nv_diag_errors_1
-				cmpb	b, #80h			; G1/G2 diag error active (only bit7 = NE error)?
-				bne	loc_F508		; Yes: ignore knock reading (crank sync unreliable)
+				cmpb	b, #80h			; nv_diag_errors_1 bit 7 set (crank sync error)?
+				bne	loc_F508		; Yes: ignore the reply (crank sync unreliable)
 
-; Track how many consecutive cylinders have detected knock
-				and	a, #0F0h		; A = cylinder count nibble only
-				add	a, #10h			; Increment cylinder knock counter
-				cmp	a, #0C0h		; Reached limit (0xC0 = 12 cylinders)?
+; Track how many bad replies have arrived in a row
+				and	a, #0F0h		; A = bad reply count (top nibble) only
+				add	a, #10h			; Increment bad reply count
+				cmp	a, #0C0h		; Reached limit (0xC0 = 12 in a row)?
 				bcs	loc_F4ED		; Not yet: check for reset threshold
-				setb	bit4, var_diag_errors_5	; Too many knock cylinders: set diagnostic error
-				clr	a			; Reset cylinder knock counter
+				setb	bit4, var_diag_errors_5	; Too many bad replies: set diagnostic error
+				clr	a			; Reset bad reply count
 				bra	knock_mcu_reset		; Reset knock MCU hardware
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; Check if 6 consecutive knock cylinders reached (0x60)
+; Check if 6 bad replies in a row reached (0x60)
 loc_F4ED:							; CODE XREF: knock_mcu_update+77↑j
-				cmp	a, #60h			; 6 consecutive knock cylinders?
+				cmp	a, #60h			; 6 bad replies in a row?
 				bne	loc_F509		; No: save updated knock_info and return
 
 
@@ -19063,12 +19022,12 @@ knock_mcu_reset:						; CODE XREF: knock_mcu_update+7C↑j
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; V set + C set: no knock detected - clear error flags
+; V set + C set: good reply - clear error flags
 loc_F4FF:							; CODE XREF: knock_mcu_update+43↑j
-				tbbs	bit0, var_error_flags2, loc_F508 ; Skip if knock error latched in diag
+				tbbs	bit0, var_error_flags2, loc_F508 ; Skip if knock sensor error latched in diag
 				clrb	bit5, var_flags_46	; Clear knock sensor error
 				clrb	bit4, var_diag_errors_5	; Clear knock management diag error
-				clr	var_cnt_knock_signal	; Reset knock accumulation counter
+				clr	var_cnt_knock_signal	; Reset missing-signal counter
 
 loc_F508:							; CODE XREF: knock_mcu_update:loc_F490↑j
 								; knock_mcu_update+24↑j	...
@@ -19121,7 +19080,7 @@ locret_F529:							; CODE XREF: knock_mcu_update+1E↑j
 ; ───────────────────────────────────────────────────────────────────────────
 
 ; ---------------------------------------------------------------------------
-; knock_processing: per-cylinder knock retard management (~211 instructions,
+; knock_processing: knock retard management (~211 instructions,
 ; the second-largest function here). Called once per NE event from
 ; iv6_ne_process's bg_ne_process_F3AF chunk.
 ;
@@ -19131,24 +19090,24 @@ locret_F529:							; CODE XREF: knock_mcu_update+1E↑j
 ; much timing to pull. See docs/knock_sensor_system.md for the subsystem
 ; write-up.
 ;
-; Retard is tracked per cylinder (var_knock_retard_prev/prev2 and
-; var_knock_cyl_idx index into the running history) and folded into
+; The learned part is kept per RPM band, not per cylinder
+; (var_knock_retard_prev/prev2, var_knock_rpm_band), and folded into
 ; var_knock_retard / var_knock_retard_max, which the ignition path then
 ; subtracts from base advance. The result is also handed to CPU2 through
-; dmatx_ign_corr_cpu2, and CPU2's own view arrives back as
+; dmatx_knock_retard_applied, and CPU2's own view arrives back as
 ; dmarx_max_retard_23A - so the two MCUs each hold a knock opinion and
 ; this is where CPU1's is formed.
 ;
 ; Not a register-convention subroutine: takes and returns nothing in
 ; registers, so the variable footprint below is the interface.
 ;
-; Reads: va_ne_count_2, var_knock_info, var_ign_knock_retard_base,
+; Reads: va_ne_count_2, var_knock_info, var_ign_base_advance,
 ;   var_rpm_x_5p12, var_rpm_div_25, var_rpm_delta, var_ect, var_flags_46,
 ;   dmarx_max_retard_23A, var_knock_gate_168
 ; Writes: PORTB, var_knock_retard, var_knock_retard_max,
-;   var_knock_retard_prev, var_knock_retard_prev2, var_knock_cyl_idx,
+;   var_knock_retard_prev, var_knock_retard_prev2, var_knock_rpm_band,
 ;   var_knock_event_cnt, var_cnt_knock_decay, var_cnt_CC, var_diag_errors_5,
-;   dmatx_ign_corr_cpu2, var_cnt_E3, var_knock_retard_latch
+;   dmatx_knock_retard_applied, var_cnt_E3, var_knock_retard_latch
 ; ---------------------------------------------------------------------------
 
 knock_processing:						; CODE XREF: iv6_ne_process:bg_ne_process_F3AF↑p
@@ -19230,14 +19189,14 @@ loc_F577:							; CODE XREF: ROM:F568↑j
 ;
 ; The base step comes from table_knock_retard_step indexed by the low two
 ; bits of var_knock_info (the decoded knock level). It is then scaled by how
-; many events have already occurred:
+; recently the engine last knocked (var_knock_event_cnt counts combustions
+; SINCE the last knock):
 ;   var_knock_event_cnt > 4   use the base step as-is
 ;   otherwise                 double it (shl a)
 ;   and if the count is also <= 1, a further branch applies
 ;
-; So the FIRST knock event gets the largest retard and repeated events get
-; progressively smaller steps - retard hard and fast on the first sign of
-; knock, then trim finely. dmatx_ign_corr_cpu2 is consulted on the way
+; So an isolated knock gets the base step, and knock that repeats within a few
+; combustions gets twice as much. dmatx_knock_retard_applied is consulted on the way
 ; through, so CPU2's own correction participates in the decision.
 ; ---------------------------------------------------------------------------
 loc_F57C:							; CODE XREF: ROM:F562↑j
@@ -19257,7 +19216,7 @@ loc_F57C:							; CODE XREF: ROM:F562↑j
 				bgt	loc_F59D
 
 				push	b
-				ld	b, dmatx_ign_corr_cpu2
+				ld	b, dmatx_knock_retard_applied
 				pull	b
 				bne	loc_F59D
 
@@ -19318,7 +19277,7 @@ loc_F5D6:							; CODE XREF: ROM:F5D1↑j
 				mov	b, a
 
 loc_F5D7:							; CODE XREF: ROM:F5D4↑j
-				ld	b, var_ign_knock_retard_base
+				ld	b, var_ign_base_advance
 				shl	b
 				bcs	loc_F5F4
 
@@ -19413,7 +19372,7 @@ loc_F63E:							; CODE XREF: ROM:loc_F634↑j
 
 loc_F641:							; CODE XREF: ROM:F60F↑j
 								; ROM:F639↑j ...
-				st	a, dmatx_ign_corr_cpu2
+				st	a, dmatx_knock_retard_applied
 				cmp	#40h, var_cnt_knock_decay
 				bcc	loc_F64C
 
@@ -19430,7 +19389,7 @@ loc_F64C:							; CODE XREF: ROM:F647↑j
 				clr	a
 
 loc_F656:							; CODE XREF: ROM:F653↑j
-				ld	b, dmatx_ign_corr_cpu2
+				ld	b, dmatx_knock_retard_applied
 				bne	loc_F661
 
 				cmp	a, #1Ah
@@ -19439,17 +19398,17 @@ loc_F656:							; CODE XREF: ROM:F653↑j
 				ld	a, #1Ah
 
 ; ---------------------------------------------------------------------------
-; PER-CYLINDER KNOCK RETARD INCREMENT - the step that adds retard after a
-; knock event, in knock_processing.
+; LEARNED KNOCK VALUE INCREMENT - the step that raises the learned value for
+; this RPM band, allowing more advance, in knock_processing.
 ;
-; Commits var_knock_retard, then requires a previous retard to exist
+; Commits var_knock_retard, then requires a previous learned value to exist
 ; (var_knock_retard_prev non-zero) and RPM to be inside a 0x18..0x8C window -
-; below or above that band no further retard is added.
+; below or above that band nothing is learned.
 ;
-; The increment itself is per-cylinder: table_knock_retard_inc is indexed by
-; var_knock_cyl_idx and added to the previous value, then clamped at 0xAB.
+; The increment itself is per RPM band: table_knock_retard_inc is indexed by
+; var_knock_rpm_band and added to the previous value, then clamped at 0xAB.
 ; A separate guard subtracts 0x11 from var_knock_retard_max first, so the
-; per-cylinder value cannot run far ahead of the global ceiling.
+; per-band value cannot run far ahead of the global ceiling.
 ; ---------------------------------------------------------------------------
 loc_F661:							; CODE XREF: ROM:F659↑j
 								; ROM:F65D↑j
@@ -19468,7 +19427,7 @@ loc_F661:							; CODE XREF: ROM:F659↑j
 				sub	a, #11h
 				bcc	loc_F68C
 
-				ld	a, var_knock_cyl_idx
+				ld	a, var_knock_rpm_band
 				ld	y, #table_knock_retard_inc
 				add	y, a
 				ld	a, y + 00h
@@ -19501,14 +19460,14 @@ loc_F698:							; CODE XREF: ROM:F692↑j
 loc_F69A:							; CODE XREF: ROM:loc_F68A↑j
 								; ROM:F696↑j
 				ld	y, #nv_table_knock_info
-				ld	b, var_knock_cyl_idx
+				ld	b, var_knock_rpm_band
 				add	y, b
 				st	a, y + 00h
 
 loc_F6A3:							; CODE XREF: ROM:F667↑j
 								; ROM:F66D↑j ...
 				ld	x, #table_knock_rpm_bands
-				ld	b, var_knock_cyl_idx
+				ld	b, var_knock_rpm_band
 				shl	b
 				add	x, b
 				ld	a, var_rpm_div_25
@@ -19524,7 +19483,7 @@ loc_F6A3:							; CODE XREF: ROM:F667↑j
 
 loc_F6B8:							; CODE XREF: ROM:F6B0↑j
 								; ROM:F6B5↑j
-				st	b, var_knock_cyl_idx
+				st	b, var_knock_rpm_band
 				ld	y, #nv_table_knock_info
 				add	y, b
 				ld	a, y + 00h
@@ -19595,20 +19554,21 @@ loc_F6EF:							; CODE XREF: knock_retard_decay+25↑j
 
 				; public int_vector_9_ignition
 ; ---------------------------------------------------------------------------
-; int_vector_9_ignition: CPR0 match interrupt - coil on/off event handler
+; int_vector_9_ignition: CPR0 match interrupt - charge/spark event handler
 ;
 ; Fires when TIMER matches CPR0. Checks LDOUT.0 to determine event type:
-;   LDOUT.0 = 0: coil just turned ON  (DOM latched DOUT.0=0)
-;   LDOUT.0 = 1: coil just turned OFF (DOM latched DOUT.0=1 = spark fired)
+;   LDOUT.0 = 0: spark just fired       (DOM latched DOUT.0=0)
+;   LDOUT.0 = 1: charging just started  (DOM latched DOUT.0=1)
 ;
-; Coil-off (spark fired) path:
-;   If var_ignition_flags.5 pending on-time: arm next coil charge via ignition_set_on_time
-;   Else: use fixed 65ms fallback dwell (emergency mode)
-;   Then monitor IGF signal for spark confirmation.
+; Charging started path:
+;   If var_ignition_flags.5 (spark pending): arm it via ignition_arm_spark
+;   Else: arm a fallback spark 65ms later, so the coil cannot stay on
+;   Then monitor the IGF signal, counting sparks that were not confirmed.
 ;
-; Coil-on (charging started) path:
-;   Save CPR0 as var_ign_coil_on_time for dwell feedback.
-;   If not starter/fault mode: call ignition_update_off_time to schedule fire.
+; Spark fired path:
+;   Save CPR0 as var_ign_spark_time for the minimum off-time check.
+;   In timed mode: predict the next spark one firing interval (180 deg) later
+;   and call ignition_calc_charge_start to schedule the charge for it.
 ; ---------------------------------------------------------------------------
 
 int_vector_9_ignition:						; DATA XREF: ROM:FFF0↓o
@@ -19618,28 +19578,28 @@ int_vector_9_ignition:						; DATA XREF: ROM:FFF0↓o
 				push	x
 				push	y
 				clrb	bit0, IRQL		; Clear CPR0 interrupt latch
-				tbbc	bit0, LDOUT, ignition_on ; LDOUT.0=0: coil just turned on
+				tbbc	bit0, LDOUT, ignition_spark_fired ; LDOUT.0=0: spark just fired
 
-; Coil just turned OFF (spark fired): LDOUT.0=1
-				clrb	bit0, var_ignition_flags ; Clear 'fire event scheduled' flag
-				tbbc	bit5, var_ignition_flags, fixed_dwell ; No pending on-time: use fixed dwell
+; Charging just started: LDOUT.0=1
+				clrb	bit0, var_ignition_flags ; Clear 'charge start scheduled' flag
+				tbbc	bit5, var_ignition_flags, ignition_fallback_spark ; No spark time known yet: arm the fallback
 
-				clrb	bit5, var_ignition_flags ; Clear pending on-time flag
-				jsr	ignition_set_on_time	; Arm CPR0 for next coil charge
-				bra	ignition_off		; Check IGF
+				clrb	bit5, var_ignition_flags ; Clear pending spark flag
+				jsr	ignition_arm_spark	; Arm CPR0 for the spark
+				bra	ignition_charge_started	; Check IGF
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; Emergency fixed dwell: no pending on-time was set
-; Schedule next coil-on event 65ms after current CPR0 (16250 * 4us)
-fixed_dwell:							; CODE XREF: int_vector_9_ignition+9↑j
-				ld	d, CPR0			; D = current CPR0 value (just fired)
-				add	d, #16250		; D += 65ms (16250 * 4us = fixed emergency dwell)
-				st	d, CPR0			; Arm CPR0 for coil-on event in 65ms
-				clrb	bit0, DOUT		; DOM: DOUT.0=0 (coil on) at next CPR0 match
-				setb	bit1, var_ignition_flags ; Mark: fixed dwell on-time scheduled
+; Fallback: charging has started but no spark time is known
+; Fire 65ms after charging started (16250 * 4us) unless a real time replaces it
+ignition_fallback_spark:					; CODE XREF: int_vector_9_ignition+9↑j
+				ld	d, CPR0			; D = CPR0 = time charging started
+				add	d, #16250		; D += 65ms (16250 * 4us)
+				st	d, CPR0			; Arm CPR0 for a spark in 65ms
+				clrb	bit0, DOUT		; DOM: DOUT.0=0 (spark) at next CPR0 match
+				setb	bit1, var_ignition_flags ; Mark: fallback spark armed
 
-ignition_off:							; CODE XREF: int_vector_9_ignition+11↑j
+ignition_charge_started:					; CODE XREF: int_vector_9_ignition+11↑j
 				tbs	bit3, var_ignition_flags
 				bne	loc_F770
 
@@ -19757,14 +19717,14 @@ loc_F770:							; CODE XREF: int_vector_9_ignition+20↑j
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; Coil just turned ON (LDOUT.0=0): save on-time and schedule fire event
-ignition_on:							; CODE XREF: int_vector_9_ignition+4↑j
-				ld	d, CPR0			; D = CPR0 value that triggered coil-on
-				st	d, var_ign_coil_on_time	; Save as coil-on timestamp for dwell feedback
-				tbbs	bit5, var_flags_40, loc_F780 ; Fault mode: skip normal fire scheduling
-				tbbs	bit0, var_io_input1, loc_F780 ; Starter running: skip fire scheduling
+; Spark just fired (LDOUT.0=0): save its time and schedule the next charge
+ignition_spark_fired:						; CODE XREF: int_vector_9_ignition+4↑j
+				ld	d, CPR0			; D = CPR0 = time of the spark
+				st	d, var_ign_spark_time	; Save for the minimum off-time check
+				tbbs	bit5, var_flags_40, loc_F780 ; Crank position not known: direct switching
+				tbbs	bit0, var_io_input1, loc_F780 ; Starter running: direct switching
 
-				clrb	bit2, var_ignition_flags ; Clear limp/fault flag (normal operation)
+				clrb	bit2, var_ignition_flags ; Timed mode (normal operation)
 ; Opcode trick: 0x8C = 'cmp x, #xxxx' IMM - consumes 'setb bit2' below as operand
 ; so loc_F780 path sets bit2 but normal path skips it
 ; ───────────────────────────────────────────────────────────────────────────
@@ -19773,21 +19733,21 @@ ignition_on:							; CODE XREF: int_vector_9_ignition+4↑j
 
 loc_F780:							; CODE XREF: int_vector_9_ignition+85↑j
 								; int_vector_9_ignition+88↑j
-; Fault/starter path: set limp flag
-				setb	bit2, var_ignition_flags ; Set limp/fault mode flag
-				tbbc	bit3, var_ignition_flags, loc_F789 ; bit3 clear: skip transition
+; Fault/starter path: coil switched directly from NE pulses
+				setb	bit2, var_ignition_flags ; Set direct-switching flag
+				tbbc	bit3, var_ignition_flags, loc_F789 ; Coil was not charging: skip
 
-				clrb	bit3, var_ignition_flags ; Clear bit3 (transition from prev state)
-				setb	bit4, var_ignition_flags ; Set bit4 (fixed dwell active)
+				clrb	bit3, var_ignition_flags ; Coil no longer charging
+				setb	bit4, var_ignition_flags ; Set changeover hold-off
 
 loc_F789:							; CODE XREF: int_vector_9_ignition+90↑j
-				tbbs	bit1, var_ignition_flags, loc_F797 ; On-time already scheduled: skip
-				tbbs	bit2, var_ignition_flags, loc_F797 ; Limp mode: skip fire scheduling
+				tbbs	bit1, var_ignition_flags, loc_F797 ; Fallback spark flag set: skip
+				tbbs	bit2, var_ignition_flags, loc_F797 ; Direct-switching mode: skip charge scheduling
 
-; Normal path: schedule coil fire based on current NE period
-				ld	d, var_ne_sum3		; D = 45-degree period in 4us units
-				add	d, var_ign_coil_on_time	; D = coil_on_time + ne_sum3 (base fire time)
-				jsr	ignition_update_off_time ; Refine fire time, write to CPR0
+; Timed mode: predict the next spark and schedule the charge for it
+				ld	d, var_ne_sum3		; D = 180-degree period in 4us units
+				add	d, var_ign_spark_time	; D = this spark + 180 deg = predicted next spark
+				jsr	ignition_calc_charge_start ; Subtract dwell, check off time, write to CPR0
 
 
 loc_F797:							; CODE XREF: int_vector_9_ignition:loc_F770↑j
@@ -19856,7 +19816,7 @@ loc_F7C0:							; Clear	flag to	run 4ms	background code
 ; Tasks performed every 4ms (every call):
 ;   1. Increment main 4ms counters
 ;   2. Read I/O inputs (throttle, IDL, STA, TE1, OBD)
-;   3. ISC relay health monitoring (DOUT.3 vs CPU2 duty command)
+;   3. CPU2 heartbeat monitoring (DOUT.3 pulsed low if it stops)
 ;   4. Start inter-CPU DMA transfer
 ;   5. Init NE counters if engine just started
 ;   6. Fuel/ignition background calculations (update_idle_timing_ramp)
@@ -19865,9 +19825,9 @@ loc_F7C0:							; Clear	flag to	run 4ms	background code
 ;
 ; Tasks performed on timer-derived sub-slots (TIMER bits after >>3):
 ;   Every  8ms (bit3): increment secondary counters + copy DMA TX buffer
-;   Every 16ms (bit4): clear var_schedule_flag_41.7 (unlock injection schedule)
+;   Every 16ms (bit4): clear var_schedule_flag_41.5 and .4
 ;   Every 32ms (bit5): clear var_schedule_flag_41.6
-;   Every 64ms (bit6): clear var_schedule_flag_41.5 and .4
+;   Every 64ms (bit6): clear var_schedule_flag_41.7
 ;
 ; Completes by setting var_flags_42.7 (signals iv6_ne_process that 4ms work done)
 ; ---------------------------------------------------------------------------
@@ -19876,7 +19836,7 @@ loc_F7C0:							; Clear	flag to	run 4ms	background code
 ; Reads: TIMER, dmarx_status1_242, var_rpm_x_5p12, var_speed_kph
 ; Writes: DOUT, var_4ms_cnt_speed_update, var_cnt_C6,
 ; var_error_flags_6D, var_flags_42, var_flags_46, var_flags_47,
-; var_gearing, var_iscv_error_cnt, var_iscv_relay_cnt,
+; var_gearing, var_cpu2_link_missed, var_cpu2_link_health,
 ;    var_schedule_flag_41
 ; Calls: calc_speed_kph, check_io_inputs, check_set_speed_limiter,
 ; copy_dma_tx, increment_counters, init_ne_on_start, update_pim_est_fast,
@@ -19890,70 +19850,70 @@ iv6_4ms_process:						; CODE XREF: int_vector_6_sw_int+F↓p
 ; Step 2: Read I/O input pins into var_io_input1
 				jsr	check_io_inputs
 
-; Step 3: ISC relay health monitoring
-; Checks that DOUT.3 (ISC relay driver) agrees with CPU2's commanded state.
-; var_iscv_relay_cnt: health integrator (0..0x20). Increments +0x10 when healthy,
-;   decrements the lower nibble when in error. Clamped at 0x20.
-; var_iscv_error_cnt: consecutive mismatch counter. Threshold = 0x16 (90ms).
-				ld	b, var_iscv_relay_cnt	; B = current health counter
-				tbs	bit3, DOUT		; Test DOUT.3 (ISC relay): is it active?
-				beq	loc_F81D		; DOUT.3 off: skip ISC monitoring
+; Step 3: CPU2 heartbeat monitoring
+; Watches CPU2's heartbeat bit (dmarx_status1_242.2) for a change of level.
+; var_cpu2_link_health: +0x10 per beat, clamped at 0x20 (good). A miss drops the
+;   high digit and counts up the low digit to 3, which sets var_flags_46.7.
+; var_cpu2_link_missed: 4ms ticks since the last beat. A miss = 0x16 (88ms).
+				ld	b, var_cpu2_link_health	; B = link health
+				tbs	bit3, DOUT		; Was DOUT.3 high? (test-and-set: ends any low pulse)
+				beq	loc_F81D		; It was low (just pulsed): skip this tick
 
-				ld	a, dmarx_status1_242	; A = ISC duty command from CPU2
-				cmpb	a, #04h			; Does CPU2 command match expected state (4)?
-				beq	loc_F7E4		; Yes: matching - healthy path
+				ld	a, dmarx_status1_242	; A = CPU2's packed status byte
+				cmpb	a, #04h			; Bit 2 = CPU2 heartbeat level
+				beq	loc_F7E4		; Heartbeat low
 
-; CPU2 command does not match: check if state already flagged
-				tbbs	bit3, var_flags_47, loc_F7FD ; Already mismatch: go to error accumulation
-				setb	bit3, var_flags_47	; First mismatch: set mismatch flag
-				bra	loc_F7E9		; Accumulate health (ISC toggling normally)
+; Heartbeat high: has it changed since last seen?
+				tbbs	bit3, var_flags_47, loc_F7FD ; Was already high: no beat this tick
+				setb	bit3, var_flags_47	; Remember it is high
+				bra	loc_F7E9		; It changed: count a beat
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; CPU2 command matches state - healthy transition
+; Heartbeat low: has it changed since last seen?
 loc_F7E4:							; CODE XREF: iv6_4ms_process+14↑j
-				tbbc	bit3, var_flags_47, loc_F7FD ; Was mismatch flag set? If not: error path
-				clrb	bit3, var_flags_47	; Clear mismatch flag (ISC recovered)
+				tbbc	bit3, var_flags_47, loc_F7FD ; Was already low: no beat this tick
+				clrb	bit3, var_flags_47	; Remember it is low
 
-; ISC healthy: increment health counter, clear error if at max
+; Beat seen: raise link health, clear the error at maximum
 loc_F7E9:							; CODE XREF: iv6_4ms_process+1B↑j
-				clr	var_iscv_error_cnt	; Reset consecutive error counter
+				clr	var_cpu2_link_missed	; Restart the missing-beat timer
 				add	b, #10h			; B += 0x10 (increment health counter)
 				cmp	b, #20h			; Health counter >= 0x20 (maximum)?
 				bcs	loc_F81B		; No: store updated counter
 				ld	b, #20h			; Clamp at maximum (0x20)
 				ld	a, var_error_flags_6D
-				and	a, #0FEh		; Clear ISC error flag (bit0)
+				and	a, #0FEh		; Clear CPU2 link error (bit0)
 				st	a, var_error_flags_6D
-				clrb	bit7, var_flags_46	; Clear ISC sensor error
+				clrb	bit7, var_flags_46	; Clear CPU2 link error
 				bra	loc_F81B
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; ISC error: accumulate mismatch counter, cut ISC if threshold reached
+; No beat this tick: time it, and act after 88ms
 loc_F7FD:							; CODE XREF: iv6_4ms_process+16↑j
 								; iv6_4ms_process:loc_F7E4↑j
-				inc	var_iscv_error_cnt	; Increment consecutive mismatch counter
-				cmp	#16h, var_iscv_error_cnt ; Reached threshold (0x16 = 22 ticks = 88ms)?
+				inc	var_cpu2_link_missed	; 4ms ticks since the last beat
+				cmp	#16h, var_cpu2_link_missed ; Reached threshold (0x16 = 22 ticks = 88ms)?
 				bcs	loc_F81B		; No: store and continue
 
-; Threshold reached: shut off ISC relay and set error flag
-				clrb	bit3, var_flags_47	; Clear mismatch flag
-				clrb	bit3, DOUT		; Turn off DOUT.3 (cut ISC relay)
-				clr	var_iscv_error_cnt	; Reset error counter
+; 88ms without a beat: pulse DOUT.3 low (probably CPU2's reset - inferred)
+				clrb	bit3, var_flags_47	; Expect a low level next
+				clrb	bit3, DOUT		; DOUT.3 low for one tick
+				clr	var_cpu2_link_missed	; Restart the missing-beat timer
 				and	b, #0Fh			; Keep lower nibble of health counter only
-				inc	b			; B = (health & 0x0F) + 1 = error severity
-				cmp	b, #03h			; Severity >= 3?
+				inc	b			; B = number of misses
+				cmp	b, #03h			; 3 misses?
 				bcs	loc_F81B		; No: store
-				ld	b, #03h			; Clamp severity at 3
+				ld	b, #03h			; Clamp at 3
 				ld	a, var_error_flags_6D
-				or	a, #01h			; Set ISC error flag (bit0)
+				or	a, #01h			; Set CPU2 link error (bit0)
 				st	a, var_error_flags_6D
-				setb	bit7, var_flags_46	; Set ISC sensor error flag
+				setb	bit7, var_flags_46	; Set CPU2 link error
 
 loc_F81B:							; CODE XREF: iv6_4ms_process+28↑j
 								; iv6_4ms_process+34↑j ...
-				st	b, var_iscv_relay_cnt	; Save updated ISC health counter
+				st	b, var_cpu2_link_health	; Save CPU2 link health
 
 loc_F81D:							; CODE XREF: iv6_4ms_process+D↑j
 ; Step 4: Start inter-CPU DMA transfer (sends dmatx_ buffer to CPU2)
@@ -20001,36 +19961,36 @@ loc_F84D:							; CODE XREF: iv6_4ms_process+70↑j
 				ld	a, TIMER		; A = TIMER MSB (bits 11..18 of TIMERC)
 				shr	a			; A >>= 1
 				shr	a			; A >>= 1
-				shr	a			; A >>= 1 (now bit0=TIMER.bit3 = 8ms period)
-				bcs	loc_F870		; bit3 set: 8ms sub-slot (counters + DMA TX)
+				shr	a			; A >>= 1 (carry = TIMER MSB bit 2)
+				bcs	loc_F870		; Carry set: 8ms sub-slot (counters + DMA TX)
 				shr	a
-				bcs	loc_F86A		; bit4 set: 32ms sub-slot (clear flags 4,5)
+				bcs	loc_F86A		; 16ms sub-slot (clear flags 4,5)
 				shr	a
-				bcs	loc_F866		; bit5 set: 32ms sub-slot (clear flag 6)
+				bcs	loc_F866		; 32ms sub-slot (clear flag 6)
 				shr	a
-				bcs	loc_F862		; bit6 set: 64ms sub-slot (clear flag 7)
+				bcs	loc_F862		; 64ms sub-slot (clear flag 7)
 				bra	loc_F879		; No sub-slot this tick
 
 ; ───────────────────────────────────────────────────────────────────────────
 
 ; 64ms sub-slot: clear var_schedule_flag_41.7
 loc_F862:							; CODE XREF: iv6_4ms_process+97↑j
-				clrb	bit7, var_schedule_flag_41 ; Unlock 64ms-gated injection schedule
+				clrb	bit7, var_schedule_flag_41 ; Unlock the 64ms-gated work
 				bra	loc_F879
 
 ; ───────────────────────────────────────────────────────────────────────────
 
 ; 32ms sub-slot: clear var_schedule_flag_41.6
 loc_F866:							; CODE XREF: iv6_4ms_process+94↑j
-				clrb	bit6, var_schedule_flag_41 ; Unlock 32ms-gated injection schedule
+				clrb	bit6, var_schedule_flag_41 ; Unlock the 32ms-gated work
 				bra	loc_F879
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-; 32ms sub-slot: clear var_schedule_flag_41.5 and .4
+; 16ms sub-slot: clear var_schedule_flag_41.5 and .4
 loc_F86A:							; CODE XREF: iv6_4ms_process+91↑j
-				clrb	bit5, var_schedule_flag_41 ; Unlock 32ms-gated injection schedule (bit5)
-				clrb	bit4, var_schedule_flag_41 ; Unlock 32ms-gated injection schedule (bit4)
+				clrb	bit5, var_schedule_flag_41 ; Unlock the short-term trim ramp (bit5)
+				clrb	bit4, var_schedule_flag_41 ; Unlock bit4 work, if any
 				bra	loc_F879
 
 ; ───────────────────────────────────────────────────────────────────────────
@@ -20202,7 +20162,7 @@ loc_F911:							; CODE XREF: IV0+17↑j
 ; Called from the 4ms loop and from divide_d_by_x's dispatch. Everything CPU2
 ; is told about CPU1 passes through here, so this function is effectively the
 ; definition of the CPU1->CPU2 half of the shared protocol (the CPU2 side
-; reads the same bytes at its own addresses - CPU1_addr = CPU2_addr + 0xDA -
+; reads the same bytes at its own addresses - CPU1_addr = CPU2_addr + 0x13B -
 ; see CLAUDE.md and the DMA cross-reference in session_journal.md).
 ;
 ; Two kinds of field:
@@ -20220,12 +20180,12 @@ loc_F911:							; CODE XREF: IV0+17↑j
 ; var_flags_4D.2 - the same "packed snapshot" idea CPU2 uses in the other
 ; direction for dmarx_diag_mode_243/dmarx_ign_advance_hi_245.
 ;
-; Reads: var_nv_trim_unk_96, var_nv_trim_unk_98, var_flags_42, var_flags_46,
+; Reads: var_nv_trim_unk_96, var_nv_baro, var_flags_42, var_flags_46,
 ;   var_flags_4D, var_flags_4E_copy2, var_flags_4E_copy_2,
 ;   var_flags_4F_saved, var_cnt_startup, var_cnt_EA, var_error_flags1,
 ;   var_inj_pw_inj1, var_io_input1, var_lambda_state, var_limiter_flags,
 ;   var_pw_loop_mode
-; Writes: dmatx_nv_trim_pim, dmatx_nv_trim_o2, dmatx_cmd_startup_20E,
+; Writes: dmatx_nv_baro, dmatx_nv_trim_o2, dmatx_cnt_startup_20E,
 ;   dmatx_cnt_unk_20F, dmatx_lambda_state, dmatx_inj_pw_inj1,
 ;   dmatx_knock_retard_info, dmatx_pw_loop_mode, dmatx_error_flags1,
 ;   dmatx_flags_46, dmatx_flags_1, dmatx_limiter_flags
@@ -20233,13 +20193,13 @@ loc_F911:							; CODE XREF: IV0+17↑j
 
 copy_dma_tx:							; CODE XREF: divide_d_by_x+186↑p
 								; iv6_4ms_process+AF↑p
-				ld	a, var_nv_trim_unk_98
+				ld	a, var_nv_baro
 				tbbs	bit0, var_flags_42, loc_F929 ; Jump if trims valid
 
 				ld	a, #50h
 
 loc_F929:							; CODE XREF: copy_dma_tx+2↑j
-				st	a, dmatx_nv_trim_pim
+				st	a, dmatx_nv_baro
 				ld	a, var_nv_trim_unk_96
 				tbbs	bit0, var_flags_42, loc_F933 ; Jump if trims valid
 
@@ -20252,7 +20212,7 @@ loc_F929:							; CODE XREF: copy_dma_tx+2↑j
 loc_F933:							; CODE XREF: copy_dma_tx+C↑j
 				st	a, dmatx_nv_trim_o2
 				ld	a, var_cnt_startup
-				st	a, dmatx_cmd_startup_20E
+				st	a, dmatx_cnt_startup_20E
 				ld	a, var_cnt_EA
 				st	a, dmatx_cnt_unk_20F
 				ld	a, var_lambda_state
@@ -20326,7 +20286,7 @@ copy_dma_rx:							; CODE XREF: IV0+F↑p
 				ld	y, #var_dma_rx_buffer
 
 loc_F9A1:							; CODE XREF: copy_dma_rx+E↓j
-				ld	d, [y]			; Copy 34 words
+				ld	d, [y]			; Copy 17 words (34 bytes)
 				st	d, x + 00h
 				inc	x
 				inc	x
@@ -20490,7 +20450,7 @@ return_from_isr:						; CODE XREF: int_vector_4_kph:loc_F9EB↑j
 ;     var_adc_idx cycles 0..127 (7 bits), incremented each ISR.
 ;     Lower 3 bits (slot 0..7) index table_adc_ch_normal or table_adc_ch_trac:
 ;       slot 0: SKIP
-;       slot 1: O2 heater  (or Battery voltage in TRAC variant)
+;       slot 1: O2 signal  (or Battery voltage in TRAC variant)
 ;       slot 2: LOW-PRI lookup (table_adc_ch_low_pri, group = idx>>3)
 ;       slot 3: DIAG command (send 0xDA, read back debug data)
 ;       slot 4: SKIP
@@ -20728,7 +20688,7 @@ table_adc_handler:		.dw adc_handler_pim		; [00] MAP / turbo pressure
 								; 0x1E. The entry is loaded into Y and called
 								; indirectly - see adc_system.md.
 				.dw adc_handler_tps		; [01] Throttle position (primary)
-				.dw adc_handler_o2_heater	; [02] O2 sensor heater
+				.dw adc_handler_o2_signal	; [02] O2 sensor signal
 				.dw adc_handler_battery		; [03] Battery voltage
 				.dw adc_handler_ect		; [04] Engine coolant temperature
 				.dw adc_handler_tha		; [05] Intake air temperature
@@ -20738,13 +20698,13 @@ table_adc_handler:		.dw adc_handler_pim		; [00] MAP / turbo pressure
 				.dw adc_handler_iscv_3		; [09] Unknown
 				.dw adc_handler_tham		; [0A] Manifold air temperature
 				.dw adc_handler_complete	; [0B] Scan complete marker
-				.dw adc_handler_o2_sensor	; [0C] O2 sensor voltage
+				.dw adc_handler_unk_0C		; [0C] Unknown
 				.dw adc_handler_iscv_4		; [0D] Unknown
 
 ; Phase 2 ADC schedule - normal mode (SIN2 = M/T or TRAC inactive)
 ; 8 slots per cycle (indexed by var_adc_idx & 0x07):
 ; 0x82=SKIP, 0x80=DIAG(0xDA), 0x81=LOW-PRI lookup, 0xNN=direct command
-table_adc_ch_normal:		.db 82h, 02h, 81h, 80h		; slots 0..3: SKIP, O2-heater, LOW-PRI, DIAG
+table_adc_ch_normal:		.db 82h, 02h, 81h, 80h		; slots 0..3: SKIP, O2 signal, LOW-PRI, DIAG
 								; ADC channel schedule for normal running, indexed
 								; by the low 3 bits of the slot counter.
 								; table_adc_ch_trac is used instead when
@@ -20752,7 +20712,7 @@ table_adc_ch_normal:		.db 82h, 02h, 81h, 80h		; slots 0..3: SKIP, O2-heater, LOW
 				.db 82h, 08h, 01h, 80h		; slots 4..7: SKIP, TRAC-TPS, TPS, DIAG
 
 ; Phase 2 ADC schedule - TRAC mode (SIN2 = A/T or TRAC active)
-; Slot 1 differs: Battery voltage instead of O2 heater
+; Slot 1 differs: Battery voltage instead of O2 signal
 table_adc_ch_trac:		.db 82h, 03h, 81h, 80h		; slots 0..3: SKIP, Battery, LOW-PRI, DIAG
 								; The TRAC variant of table_adc_ch_normal.
 				.db 82h, 08h, 01h, 80h		; slots 4..7: SKIP, TRAC-TPS, TPS, DIAG
@@ -20766,7 +20726,7 @@ table_adc_ch_low_pri:		.db 04h, 0Ah, 03h, 06h		; group 0: ECT, THAM, Battery, un
 								; these channels are sampled half as often.
 				.db 04h, 05h, 03h, 07h		; group 1: ECT, THA,  Battery, unk[07]
 				.db 04h, 0Ah, 03h, 09h		; group 2: ECT, THAM, Battery, unk[09]
-				.db 04h, 0Dh, 03h, 0Ch		; group 3: ECT, unk[0D], Battery, O2-sensor
+				.db 04h, 0Dh, 03h, 0Ch		; group 3: ECT, unk[0D], Battery, unk[0C]
 ; ───────────────────────────────────────────────────────────────────────────
 ; START	OF FUNCTION CHUNK FOR adc_handler_pim
 
@@ -20984,8 +20944,8 @@ deglitch_io_input:						; CODE XREF: check_io_inputs+2F↑p
 ;   After 15 errors: sets error flags (var_error_flags1.5, var_diag_errors_5.3)
 ;
 ; Also computes:
-;   var_pim_trim_scale = var_pim2 / 2 / 97 = pressure lookup table index for boost limit
-;   var_nv_trim_unk_98: PIM calibration trim value stored in PRAM
+;   var_baro_scale = var_pim2 / 2 / 97 = pressure lookup table index for boost limit
+;   var_nv_baro: PIM calibration trim value stored in PRAM
 ;
 ; Outputs: var_pim2 (local), dmatx_pim2 (to CPU2), calls check_boost_limit
 ; ---------------------------------------------------------------------------
@@ -21137,7 +21097,7 @@ loc_FC19:							; CODE XREF: adc_handler_pim+76↑j
 				ld	y, #nv_98_limits
 				jsr	y + (clamp_rB -	nv_98_limits) ; C3D7
 
-				ld	x, #var_nv_trim_unk_98
+				ld	x, #var_nv_baro
 				jsr	write_rB_nv_ram
 
 				clrb	bit0, var_flags_47
@@ -21152,24 +21112,24 @@ loc_FC30:							; CODE XREF: adc_handler_pim:loc_FBE0↑j
 ; ───────────────────────────────────────────────────────────────────────────
 
 ; ---------------------------------------------------------------------------
-; Reads: var_flags_42, var_nv_trim_unk_98
-; Writes: var_pim_trim_scale
+; Reads: var_flags_42, var_nv_baro
+; Writes: var_baro_scale
 ; Calls: check_boost_limit, clear_nv_ram
 ; ---------------------------------------------------------------------------
 ; ---------------------------------------------------------------------------
-; validate_nv_trim_pim (was validate_nv_trim_pim): sanity-check the PIM/barometric NV
+; validate_nv_baro (was validate_nv_baro): sanity-check the PIM/barometric NV
 ; trim and recompute the scale factor derived from it.
 ;
 ; Called from divide_d_by_x immediately after calc_dmatx_pim, and immediately
 ; BEFORE validate_nv_trim_o2 - the two form a matched pair of NV-trim
 ; validators, one per learned trim:
-;   validate_nv_trim_pim  var_nv_trim_unk_98  vs nv_98_limits (0x64/0x37)
+;   validate_nv_baro      var_nv_baro         vs nv_98_limits (0x64/0x37)
 ;   validate_nv_trim_o2   var_nv_trim_unk_96  vs nv_96_limits (0x80/0x00)
 ; Both wipe ALL of NV RAM via clear_nv_ram when their value fails its bounds
 ; check - the same deliberate trade documented on validate_nv_trim_o2.
 ;
 ; This one then does a second job the other does not: it derives
-; var_pim_trim_scale = ((trim or 0x50) / 2) / 0x61, saturated to 0xFF, where
+; var_baro_scale = ((trim or 0x50) / 2) / 0x61, saturated to 0xFF, where
 ; the 0x50 substitutes for the real trim while var_flags_42.0 says the trims
 ; are not yet valid. That scale is what puts calc_dmatx_pim's
 ; throttle-derived pressure estimate into real PIM units.
@@ -21179,12 +21139,12 @@ loc_FC30:							; CODE XREF: adc_handler_pim:loc_FBE0↑j
 ; NOT reached by fall-through from that handler - adc_handler_pim jumps over
 ; it to loc_FC57. Its only entry is the jsr from divide_d_by_x.
 ;
-; Reads: var_nv_trim_unk_98, var_flags_42
-; Writes: var_pim_trim_scale (and all of NV RAM, indirectly, on failure)
+; Reads: var_nv_baro, var_flags_42
+; Writes: var_baro_scale (and all of NV RAM, indirectly, on failure)
 ; Calls: clamp_rB (via the y+offset trick), clear_nv_ram
 ; ---------------------------------------------------------------------------
-validate_nv_trim_pim:						; CODE XREF: divide_d_by_x+491↑p
-				ld	b, var_nv_trim_unk_98
+validate_nv_baro:						; CODE XREF: divide_d_by_x+491↑p
+				ld	b, var_nv_baro
 				ld	y, #nv_98_limits
 				jsr	y + (clamp_rB -	nv_98_limits)
 
@@ -21194,7 +21154,7 @@ validate_nv_trim_pim:						; CODE XREF: divide_d_by_x+491↑p
 
 
 loc_FC44:							; CODE XREF: adc_handler_pim+B5↑j
-				ld	a, var_nv_trim_unk_98
+				ld	a, var_nv_baro
 				tbbs	bit0, var_flags_42, loc_FC4B ; Jump if trims valid
 
 				ld	a, #50h
@@ -21208,7 +21168,7 @@ loc_FC4B:							; CODE XREF: adc_handler_pim+BC↑j
 				ld	b, #0FFh
 
 loc_FC53:							; CODE XREF: adc_handler_pim+C5↑j
-				st	b, var_pim_trim_scale
+				st	b, var_baro_scale
 				ret
 
 ; ───────────────────────────────────────────────────────────────────────────
@@ -21225,27 +21185,27 @@ loc_FC57:							; CODE XREF: adc_handler_pim+AB↑j
 
 
 ; ---------------------------------------------------------------------------
-; adc_handler_o2_heater: O2 sensor heater current measurement
+; adc_handler_o2_signal: main O2 sensor signal
 ;
 ; Input: X = raw 16-bit ADC result. Only high byte (A) used.
 ;
-; Scaling: var_adc_o2_heater = A * 4, saturated to 0xFF
+; Scaling: var_adc_o2_signal = A * 4, saturated to 0xFF (4.9mV per count)
 ;   A = 0..63  -> result = 0..252
 ;   A > 63     -> result = 0xFF (saturated)
 ;
-; Also reads O2 sensor voltage (var_adc_o2_sensor) to select from
-; table_adc_lambda_C249 for lambda integrator update.
-; var_adc_lambda is a signed integrator: increments when O2 is lean,
-; decrements when rich, used for closed-loop fuel trim.
+; Compares the signal with a table_adc_lambda_C249 entry (about 0.45V) to
+; update var_adc_lambda.
+; var_adc_lambda is a signed counter: positive and rising while the signal is
+; lean, negative and falling while rich. Used for the closed-loop fuel trim.
 ; Lambda direction depends on throttle state (var_flags_46.2):
 ;   Throttle closed: use rich-direction table entries
-;   Throttle open: use lean-direction table entries, offset by O2 sensor bits
+;   Throttle open: use lean-direction table entries, offset by var_adc_unk_0C bits
 ;
-; Outputs: var_adc_o2_heater, var_adc_lambda (local + dmatx_adc_lambda to CPU2)
+; Outputs: var_adc_o2_signal, var_adc_lambda (local + dmatx_adc_lambda to CPU2)
 ; ---------------------------------------------------------------------------
 
-adc_handler_o2_heater:						; DATA XREF: ROM:table_adc_handler↑o
-				mov	x, d			; X = raw ADC result (preserve for O2 lambda path)
+adc_handler_o2_signal:						; DATA XREF: ROM:table_adc_handler↑o
+				mov	x, d			; D = raw ADC result
 				shl	d			; D <<= 1 (A * 2)
 				bcs	loc_FC64		; Overflow: saturate to 0xFF
 
@@ -21253,24 +21213,24 @@ adc_handler_o2_heater:						; DATA XREF: ROM:table_adc_handler↑o
 				bcc	loc_FC66		; No overflow: store scaled value
 
 
-loc_FC64:							; CODE XREF: adc_handler_o2_heater+2↑j
+loc_FC64:							; CODE XREF: adc_handler_o2_signal+2↑j
 				ld	a, #0FFh		; Overflowed, so set to	max value
 
-loc_FC66:							; CODE XREF: adc_handler_o2_heater+5↑j
-				st	a, var_adc_o2_heater	; Store	O2 sensor heater current
+loc_FC66:							; CODE XREF: adc_handler_o2_signal+5↑j
+				st	a, var_adc_o2_signal	; Store O2 sensor signal
 				ld	b, var_adc_lambda	; Get current lambda value
 				ld	y, #table_adc_lambda_C249
 				tbbs	bit2, var_flags_46, adc_handler_throttle_closed ; Jump if throttle closed for set period
 
 				inc	y
-				ld	a, var_adc_o2_sensor
+				ld	a, var_adc_unk_0C
 				shl	a
 				rolc	a
 				rolc	a
 				and	a, #03h
 				add	y, a
 
-adc_handler_throttle_closed:					; CODE XREF: adc_handler_o2_heater+11↑j
+adc_handler_throttle_closed:					; CODE XREF: adc_handler_o2_signal+11↑j
 				cmp	x, #170Ah
 				bcs	loc_FC89
 
@@ -21284,7 +21244,7 @@ adc_handler_throttle_closed:					; CODE XREF: adc_handler_o2_heater+11↑j
 
 ; ───────────────────────────────────────────────────────────────────────────
 
-loc_FC89:							; CODE XREF: adc_handler_o2_heater+21↑j
+loc_FC89:							; CODE XREF: adc_handler_o2_signal+21↑j
 				ld	a, y + 00h
 				inc	b
 				bmi	loc_FC93
@@ -21292,20 +21252,20 @@ loc_FC89:							; CODE XREF: adc_handler_o2_heater+21↑j
 				bne	loc_FC92
 
 
-loc_FC90:							; CODE XREF: adc_handler_o2_heater+28↑j
+loc_FC90:							; CODE XREF: adc_handler_o2_signal+28↑j
 				setb	bit4, var_flags_44
 
-loc_FC92:							; CODE XREF: adc_handler_o2_heater+26↑j
-								; adc_handler_o2_heater+31↑j
+loc_FC92:							; CODE XREF: adc_handler_o2_signal+26↑j
+								; adc_handler_o2_signal+31↑j
 				mov	a, b
 
-loc_FC93:							; CODE XREF: adc_handler_o2_heater+2A↑j
-								; adc_handler_o2_heater+2F↑j
+loc_FC93:							; CODE XREF: adc_handler_o2_signal+2A↑j
+								; adc_handler_o2_signal+2F↑j
 				st	b, var_adc_lambda
 				st	b, dmatx_adc_lambda
 				jmp	adc_complete
 
-; End of function adc_handler_o2_heater
+; End of function adc_handler_o2_signal
 
 ; ───────────────────────────────────────────────────────────────────────────
 
@@ -22159,14 +22119,14 @@ loc_FFA6:							; CODE XREF: ROM:FF9D↑j
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████
 
 
-; adc_handler_o2_sensor: raw O2 sensor voltage
-; Input: B = 8-bit ADC value. Stored for use by adc_handler_o2_heater lambda logic.
-; Output: var_adc_o2_sensor
-adc_handler_o2_sensor:						; DATA XREF: ROM:table_adc_handler↑o
-				st	b, var_adc_o2_sensor	; Store raw O2 sensor voltage
+; adc_handler_unk_0C: raw O2 sensor voltage
+; Input: B = 8-bit ADC value. Stored for use by adc_handler_o2_signal lambda logic.
+; Output: var_adc_unk_0C
+adc_handler_unk_0C:						; DATA XREF: ROM:table_adc_handler↑o
+				st	b, var_adc_unk_0C	; Store raw O2 sensor voltage
 				jmp	adc_complete
 
-; End of function adc_handler_o2_sensor
+; End of function adc_handler_unk_0C
 
 
 ; ███████████████ S U B	R O U T	I N E ███████████████████████████████████████

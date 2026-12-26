@@ -16,7 +16,7 @@ The serial port operates in 9-bit frame mode. The parity/channel bit (SSD.1) dis
 |---|---|---|---|
 | 0x00 | `adc_handler_pim` | PIM | MAP / turbo boost pressure |
 | 0x01 | `adc_handler_tps` | TPS | Throttle position (primary) |
-| 0x02 | `adc_handler_o2_heater` | O2H | O2 sensor heater current |
+| 0x02 | `adc_handler_o2_signal` | OX | **O2 sensor signal** |
 | 0x03 | `adc_handler_battery` | VB | Battery voltage |
 | 0x04 | `adc_handler_ect` | ECT | Engine coolant temperature |
 | 0x05 | `adc_handler_tha` | THA | Intake air temperature |
@@ -26,7 +26,7 @@ The serial port operates in 9-bit frame mode. The parity/channel bit (SSD.1) dis
 | 0x09 | `adc_handler_iscv_3` | ISCV | ISCV feedback channel 3 |
 | 0x0A | `adc_handler_tham` | THAM | Manifold air temperature |
 | 0x0B | `adc_handler_complete` | — | End-of-scan marker |
-| 0x0C | `adc_handler_o2_sensor` | O2 | O2 sensor voltage |
+| 0x0C | `adc_handler_unk_0C` | ? | Unknown. Only its top two bits are used, to pick a lambda filter setting |
 | 0x0D | `adc_handler_iscv_4` | ISCV | ISCV feedback channel 4 |
 
 ---
@@ -46,7 +46,7 @@ On startup (`var_flags_42.1 = 0`), commands 0x00..0x0D are issued in sequence. T
 | Slot | Entry | Action |
 |---|---|---|
 | 0 | 0x82 | SKIP |
-| 1 | 0x02 | O2 heater |
+| 1 | 0x02 | O2 sensor signal |
 | 2 | 0x81 | LOW-PRI lookup |
 | 3 | 0x80 | DIAG (send 0xDA) |
 | 4 | 0x82 | SKIP |
@@ -56,7 +56,7 @@ On startup (`var_flags_42.1 = 0`), commands 0x00..0x0D are issued in sequence. T
 
 #### `table_adc_ch_trac` — TRAC/A/T Variant
 
-Identical to normal except slot 1 = 0x03 (Battery voltage) instead of O2 heater.
+Identical to normal except slot 1 = 0x03 (Battery voltage) instead of the O2 sensor.
 
 #### Special Slot Values
 
@@ -68,29 +68,29 @@ Identical to normal except slot 1 = 0x03 (Battery voltage) instead of O2 heater.
 
 ### Low-Priority Channel Schedule
 
-When slot 2 is reached (entry 0x81), the upper bits of `var_adc_idx` select a group from `table_adc_ch_low_pri`. Group index = `(var_adc_idx >> 3) & 0x0F`, cycling through 16 possible groups. The table holds 4 groups × 4 entries (0x10 bytes total):
+When slot 2 is reached (entry 0x81), `(var_adc_idx >> 3) & 0x0F` selects **one entry** from the 16-entry `table_adc_ch_low_pri`. The list is flat. It is laid out below in rows of four only to make the repetition visible:
 
-| Group | Channels |
+| Entries | Channels |
 |---|---|
-| 0 | ECT, THAM, Battery, ISCV-pos |
-| 1 | ECT, THA, Battery, ISCV-fb |
-| 2 | ECT, THAM, Battery, ISCV-3 |
-| 3 | ECT, ISCV-4, Battery, O2-sensor |
+| 0–3 | ECT, THAM, Battery, ISCV-pos |
+| 4–7 | ECT, THA, Battery, ISCV-fb |
+| 8–11 | ECT, THAM, Battery, ISCV-3 |
+| 12–15 | ECT, ISCV-4, Battery, channel 0x0C |
 
-Each low-priority channel is sampled once every 8 interrupt cycles (one slot 2 per 8-slot cycle). A full rotation through all 4 groups takes 32 interrupt calls.
+One entry is read per 8-slot cycle, so a full rotation takes 128 slots.
 
 ### Effective Sampling Rates
 
-| Channel | Approximate rate | Note |
-|---|---|---|
-| TPS | Every 8 ADC cycles | Slot 6, high priority |
-| TRAC TPS | Every 8 ADC cycles | Slot 5, high priority |
-| O2 heater / Battery | Every 8 ADC cycles | Slot 1 (alternates by table) |
-| ECT | Every 8 ADC cycles | Appears in every low-pri group |
-| THA / THAM | Every 32 ADC cycles | One group each |
-| Battery | Every 8 ADC cycles | Present in all low-pri groups |
-| O2 sensor | Every 32 ADC cycles | Group 3 only |
-| ISCV channels | Every 32 ADC cycles | One group each |
+`int_4ms_watchdog` starts every 4 ms tick by requesting channel 0 (PIM); each reply then requests the next slot. Four slots pass per tick, so the 8-slot schedule takes 8 ms and all 128 slots take 128 ms.
+
+| Channel | New reading every |
+|---|---|
+| PIM | **4 ms** |
+| TPS, TRAC TPS | 8 ms |
+| O2 sensor signal (or battery, with the alternate table) | 8 ms |
+| ECT, battery | 32 ms |
+| THAM | 64 ms |
+| THA, channel 0x0C, each "ISCV" channel | 128 ms |
 
 ---
 
@@ -157,41 +157,31 @@ and would not run.
 - First occurrence: sets `var_flags_18C.0`, resets error counter
 - After 15 consecutive errors: sets `var_error_flags1.5`, `var_diag_errors_5.3`
 
-**PIM trim (PRAM):** `var_nv_trim_unk_98` is a calibration trim stored in battery-backed PRAM. It is updated during stable idle conditions and used to adjust the MAP reading.
+**PIM trim (PRAM):** `var_nv_baro` is a calibration trim stored in battery-backed PRAM. It holds **barometric pressure**. It is learned when the starter is engaged after the crank has been still for about a second with steady pressure (`FC08`–`FC30`), not at idle as this section used to say. It does not adjust the MAP reading; it feeds the altitude correction in `calc_dmatx_pim`.
 
-**Boost pressure index:** `var_pim_trim_scale = var_pim2 / 2 / 97` — used as a lookup index in `check_boost_limit`.
+**Barometric scale:** `var_baro_scale = (var_nv_baro / 2) / 97`, computed in `validate_nv_baro`; 128 at sea level.
 
 **Outputs:** `var_pim2` (local), `dmatx_pim2` (→ CPU2), calls `check_boost_limit`
 
 ---
 
-### `adc_handler_o2_heater` — O2 Sensor Heater Current + Lambda Integrator
+### `adc_handler_o2_signal` — O2 Sensor Signal
 
-**Input:** A = high byte of 16-bit ADC result
+Despite its name this handles the **O2 sensor signal**. The comparison threshold, 0x170A, is 0.450 V: the standard switching point of a narrow-band sensor.
 
-**O2 heater scaling:**
-```
-var_adc_o2_heater = A * 4, saturated to 0xFF
-  A = 0..63  → result = 0..252
-  A > 63     → result = 0xFF
-```
+`var_adc_o2_signal` is the high byte × 4, saturated to 0xFF.
 
-**Lambda integrator (`var_adc_lambda`):**
+**Rich/lean filter (`var_adc_lambda`).** This is a signed counter whose *sign* is the answer: positive = lean, negative = rich. It exists so that one stray sample cannot flip the result.
 
-The lambda integrator is a signed accumulator that drives closed-loop fuel correction. It is updated from `table_adc_lambda_C249`:
+- Signal **below** 0.45 V (lean): the counter steps **up** by 1.
+- Signal **at or above** 0.45 V (rich): the counter steps **down** by 1.
+- When it reaches zero it is loaded with the starting count for the new state from `table_adc_lambda_C249`, and `var_flags_44.4` is set to report the crossing.
 
-```
-table_adc_lambda_C249:
-  Rich steps (throttle closed):   +0x09, +0x09, +0x06, +0x10, +0x0B
-  Lean steps (throttle open):     -0x02, -0x02, -0x02, -0x02, -0x02
-```
+The lean entries are +9, +9, +6, +16, +11 and the rich entries are all −2, so changing from rich to lean takes 2 samples and from lean to rich takes 6 to 16. The first entry is used with the throttle closed; otherwise the top two bits of `var_adc_unk_0C` (channel 0x0C) choose among the other four.
 
-- **Throttle closed** (`var_flags_46.2` set): uses rich-direction step. The integrator increments toward a rich target.
-- **Throttle open**: O2 sensor voltage (bits 1..0 of `var_adc_o2_sensor` shifted) selects which lean step entry to use. The integrator decrements toward lean.
+This section used to call the signal a heater current, with rich and lean reversed.
 
-The crossover voltage is 0x170A (raw 16-bit): above this = lean signal; below = rich signal.
-
-**Outputs:** `var_adc_o2_heater`, `var_adc_lambda` (local + `dmatx_adc_lambda` → CPU2)
+**Outputs:** `var_adc_o2_signal`, `var_adc_lambda` (local + `dmatx_adc_lambda` → CPU2)
 
 ---
 
@@ -302,7 +292,7 @@ var_ect = A:B
 
 ### `adc_handler_battery` — Battery Voltage
 
-**Input:** B = raw 8-bit ADC (voltage divider, measuring 0–~15V)
+**Input:** B = raw 8-bit ADC. It rises with voltage: V ≈ 0.0774 × B + 0.06
 
 **Voltage threshold `0x53` (≈ 6.5V):**
 If battery ≥ 6.5V AND PRAM valid AND init flag (`var_flags_44.6`) set → release knock MCU reset (assert DOUT.2 high). This prevents the knock MCU from starting until the battery is stable post-crank.
@@ -311,13 +301,15 @@ If battery ≥ 6.5V AND PRAM valid AND init flag (`var_flags_44.6`) set → rele
 
 `table_inj_battery_adjust` provides a correction for injector open time at low battery voltage (injectors open more slowly when voltage is low, requiring longer pulse width):
 
-| Battery voltage | ADC raw |
-|---|---|
-| 6.5V | 0x53 |
-| 8.95V | 0x4E |
-| 11.44V | 0x2A |
-| 13.92V | 0x1E |
-| 16.40V | 0x11 |
+| Battery voltage | ADC raw | Table value | Dead time |
+|---|---|---|---|
+| 6.5V | 0x53 | 0xA9 | 2.70 ms |
+| 8.95V | 0x73 | 0x4E | 1.25 ms |
+| 11.44V | 0x93 | 0x2A | 0.67 ms |
+| 13.92V | 0xB3 | 0x1E | 0.48 ms |
+| 16.40V | 0xD3 | 0x11 | 0.27 ms |
+
+(Earlier versions listed the table values as ADC readings, which made the reading look inverse to voltage.)
 
 ```
 var_inj_battery_adjust = table_rB_fixed_32_interpolate(B) / 64
@@ -327,13 +319,13 @@ var_inj_battery_adjust = table_rB_fixed_32_interpolate(B) / 64
 
 ---
 
-### `adc_handler_o2_sensor` — O2 Sensor Voltage
+### `adc_handler_unk_0C` — Channel 0x0C, Unidentified
 
-**Input:** B = raw 8-bit ADC from lambda sensor
+**Input:** B = raw 8-bit ADC. Not the O2 signal, which is channel 0x02.
 
-Stores raw reading only. Used by `adc_handler_o2_heater` in the subsequent lambda integrator update to select the appropriate lean step from `table_adc_lambda_C249`.
+Stores the raw reading only. `adc_handler_o2_signal` uses its top two bits to choose an entry from `table_adc_lambda_C249`.
 
-**Output:** `var_adc_o2_sensor`
+**Output:** `var_adc_unk_0C`
 
 ---
 
@@ -370,8 +362,10 @@ slot makes the call:
 
 | block | rate | called from |
 |---|---|---|
-| `var_4m_cnt_AD` +0x19, `var_cnt_C7` +6 | **4 ms** | `iv6_4ms_process` |
-| `var_cnt_CD` +0x14, `var_cnt_EA` +5, `var_trim_stable_cnt` +2 | **32 ms** | `loc_D1DD` (`var_schedule_flag_41.6`) |
+| `var_4m_cnt_AD` +0x19 | **4 ms** | `iv6_4ms_process` |
+| `var_cnt_C7` +6 (`C7`–`CC`, including `var_cnt_knock_decay`) | **8 ms** | `loc_F870`, when TIMER bit 2 is set; CPU2's `process_8ms` is the same code |
+| `var_cnt_CD` +0x14, `var_trim_stable_cnt` +2 | **32 ms** | `loc_D1DD` (`var_schedule_flag_41.6`) |
+| `var_cnt_EA` +5 (`EA`–`EE`, including `var_cnt_lambda_stuck`) | **1 s** | `loc_D1FD`, each time `var_cnt_C8` reaches 0x7A (122 × 8 ms) |
 | `var_cnt_E1` +7 | **64 ms** | `bg_64ms_dispatch` (bit 7) |
 | `var_cnt_E9` +1 | **16.4 s** | same, behind the 256x `var_64ms_prescale` |
 
@@ -399,7 +393,7 @@ CPU2 uses the same scheme with the rate encoded in the name instead
 |---|---|
 | `var_adc_cmd` | ADC command currently being sent (= channel of *next* result) |
 | `var_adc_idx` | Phase 2 schedule index (0..127) |
-| `var_pim2` | Scaled MAP/boost pressure (0 = 1 bar) |
+| `var_pim2` | Scaled manifold pressure, absolute (0 = vacuum) |
 | `var_tps_raw` | Raw TPS ADC byte |
 | `var_tps` | TPS value (16-bit, 0x0000 if sensor error) |
 | `var_trac_tps_raw` | Raw TRAC TPS ADC byte |
@@ -409,9 +403,9 @@ CPU2 uses the same scheme with the rate encoded in the name instead
 | `var_ect` | Coolant temperature (XOR-inverted 16-bit, high = hot) |
 | `var_adc_battery` | Raw battery ADC byte |
 | `var_inj_battery_adjust` | Injector pulse width battery compensation |
-| `var_adc_o2_sensor` | Raw O2 sensor voltage |
-| `var_adc_o2_heater` | Scaled O2 heater current (0..0xFF) |
-| `var_adc_lambda` | Lambda integrator (signed, drives fuel trim) |
+| `var_adc_unk_0C` | Raw channel 0x0C, unidentified |
+| `var_adc_o2_signal` | Scaled O2 sensor signal (0..0xFF) |
+| `var_adc_lambda` | Rich/lean filter counter (positive = lean) |
 | `var_adc_iscv_pos` | ISCV position feedback |
 | `var_adc_iscv_fb` | ISCV feedback channel 2 |
 | `var_adc_iscv_3` | ISCV feedback channel 3 |
@@ -424,7 +418,7 @@ CPU2 uses the same scheme with the rate encoded in the name instead
 
 | Variable | Description |
 |---|---|
-| `var_nv_trim_unk_98` | PIM calibration trim value |
+| `var_nv_baro` | Learned barometric pressure |
 | `var_nv_tps` | Learned TPS closed-throttle position |
 | `var_nv_trac_tps` | Learned TRAC TPS trim value |
 
@@ -438,7 +432,7 @@ CPU2 uses the same scheme with the rate encoded in the name instead
 | `dmatx_tha` | Intake air temperature |
 | `dmatx_ect` | Coolant temperature |
 | `dmatx_battery` | Battery voltage |
-| `dmatx_adc_lambda` | Lambda integrator value |
+| `dmatx_adc_lambda` | Rich/lean filter counter |
 
 ---
 
@@ -481,12 +475,12 @@ table_adc_handler[prev_command]  --> dispatch to channel handler
   |
   +-- adc_handler_pim      --> var_pim2,          dmatx_pim2
   +-- adc_handler_tps      --> var_tps,            dmatx_tps
-  +-- adc_handler_o2_heater--> var_adc_o2_heater, var_adc_lambda, dmatx_adc_lambda
+  +-- adc_handler_o2_signal--> var_adc_o2_signal, var_adc_lambda, dmatx_adc_lambda
   +-- adc_handler_battery  --> var_adc_battery,   dmatx_battery, var_inj_battery_adjust
   +-- adc_handler_ect      --> var_ect,            dmatx_ect
   +-- adc_handler_tha      --> var_tha,            dmatx_tha
   +-- adc_handler_tham     --> var_tham,           dmatx_tham
-  +-- adc_handler_o2_sensor--> var_adc_o2_sensor
+  +-- adc_handler_unk_0C--> var_adc_unk_0C
   +-- adc_handler_trac_tps --> var_trac_tps_scaled
   +-- adc_handler_iscv_*   --> var_adc_iscv_*
   |

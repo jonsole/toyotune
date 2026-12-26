@@ -183,7 +183,7 @@ var_flags_40:			.block 1			; C87C↓o ...
 								;   behavior right after a reset: the
 								;   decay_enrichment_unk_53/FE/100/
 								;   decay_var_enrichment_unk_103 skip-paths, TVSV's
-								;   dmatx_ign_retard_pair table select, both
+								;   dmatx_ign_cyl_advance_pair table select, both
 								;   PORTA.2/PORTA.3 warning blocks, and a
 								;   PORTB.5 pulse in main_loop. Reads as
 								;   "a reset/soft-restart just happened",
@@ -292,12 +292,12 @@ var_flags_41:			.block 1			; C898↓r ...
 								;   per 64ms.
 dmarx_var_flags_46:		.block 1			; C92C↓r ...
 								; = CPU1's var_flags_46, relayed over DMA
-								; (0xDA offset formula) - bits below match
+								; (one of the scattered tail bytes, CPU1 0x220) - bits below match
 								; CPU1's own var_flags_46 declaration
 								; comment in D151803-9651.asm.
 								; 42.0 - Set when RPM<200rpm, cleared when
 								;   RPM>400rpm (CPU1)
-								; 42.1 - Set if	open loop mode
+								; 42.1 - Set if CLOSED loop mode
 								; 42.2 - Cleared when throttle open, set
 								;   when closed for certain period -
 								;   CPU1's idle-debounce flag (CPU1)
@@ -307,7 +307,7 @@ dmarx_var_flags_46:		.block 1			; C92C↓r ...
 								; 42.5 - Knock sensor error (CPU1)
 								; 42.6 - ISCV in fixed/override opening
 								;   mode, not yet closed-loop (CPU1)
-								; 42.7 - Set on sub-CPU error (CPU1)
+								; 42.7 - Set when CPU2's heartbeat has failed (CPU1)
 dmarx_limiter_flags:		.block 1			; CE88↓r ...
 								; = CPU1's var_limiter_flags, relayed over
 								; DMA. Bits 3-7 match CPU1's own
@@ -357,7 +357,7 @@ var_flags_45:			.block 1			; CD54↓r ...
 								;   warming up, not boosting", not
 								;   independently confirmed. Also read
 								;   (alongside bit1) to select
-								;   dmatx_ign_retard_pair's table entry, later in
+								;   dmatx_ign_cyl_advance_pair's table entry, later in
 								;   the same function.
 								; Bit 1	- Set if RPM > 4000
 var_flags_46:			.block 1			; CEAD↓r ...
@@ -513,14 +513,11 @@ unk_4D:				.block 1
 								; (no reader or writer found) - unused
 								; padding/reserved space, not renamed.
 dmarx_flags_1:			.block 1			; CCCE↓r ...
-								; Received from CPU1 over DMA, but NOT the
-								; same as CPU1's var_io_input1/var_io_input2
-								; (checked via the 0xDA/0x13B offset
-								; formulas - neither lands here; the CPU1
-								; variable at the predicted address,
-								; unk_189, isn't itself named/understood
-								; yet). All bits tested via pure `tbbs`/
-								; `tbbc` (non-destructive).
+								; = CPU1's dmatx_flags_1 (CPU1 0x221), a packed
+								; status byte built by CPU1's copy_dma_tx. It is one
+								; of the scattered tail bytes, so the plain 0x13B
+								; offset does not apply. All bits tested via pure
+								; `tbbs`/`tbbc` (non-destructive).
 								; Bit 1 - Gates update_odb_flags' VF-level
 								;   select (loc_D179) alongside
 								;   dmarx_var_flags_46.1 and
@@ -878,10 +875,10 @@ dmarx_battery:			.block 1			; D040↓r ...
 								; related to voltage - 13.92V is 0x1E and 16.40V
 								; is 0x11, so a LOWER byte means a HIGHER supply.
 								; DMARX0C:
-dmarx_nv_trim_pim:		.block 1
-								; = CPU1's var_nv_trim_unk_98, its learned
+dmarx_nv_baro:			.block 1
+								; = CPU1's var_nv_baro, its learned
 								; PIM/barometric NV trim, sent as
-								; dmatx_nv_trim_pim (CPU1 0x20D, offset
+								; dmatx_nv_baro (CPU1 0x20D, offset
 								; 0x13B). CPU1 substitutes a 0x50 fallback
 								; when its trims are not valid.
 								;
@@ -927,7 +924,7 @@ dmarx_cnt_startup:		.block 1			; CCA8↓r ...
 								; DMARX0E:
 								; RESOLVED via the DMA address mapping: this
 								; is CPU1's var_cnt_startup, sent as
-								; dmatx_cmd_startup_20E (CPU1 0x20E, offset
+								; dmatx_cnt_startup_20E (CPU1 0x20E, offset
 								; 0x13B) - a since-startup counter.
 								;
 								; That explains both readers, which had been
@@ -959,7 +956,7 @@ dmarx_nv_trim_o2:		.block 1			; CB94↓r
 								; = CPU1's var_nv_trim_unk_96, sent as
 								; dmatx_nv_trim_o2 (CPU1 0x210; the
 								; CPU1->CPU2 direction uses
-								; CPU1 = CPU2 + 0x13B, not the 0xDA of the
+								; CPU1 = CPU2 + 0x13B, not the 0xD9 of the
 								; return direction).
 								;
 								; RESOLVED (was "physical meaning not
@@ -990,12 +987,14 @@ dmarx_lambda_state:		.block 1			; C9BE↓r ...
 								; to 0x80 when fuel cut engages and 0x66 on the
 								; overrun path.
 dmarx_adc_lambda:		.block 1			; loc_D0E2↓r ...
-								; Raw O2 sensor reading from CPU1, signed.
+								; CPU1's signed rich/lean counter: positive = lean, negative = rich.
 dmarx_knock_info:		.block 3			; CF43↓r ...
 								; CPU1's 3-byte knock info block
 								; (nv_table_knock_info), copied verbatim across
 								; the link.
-dmarx_add_enrichment_DB:	.block 1			; loc_D0D3↓r
+dmarx_knock_retard_applied:	.block 1			; loc_D0D3↓r
+								; Knock retard CPU1 is applying. Was dmarx_add_
+								; enrichment_DB: it only sets an OBD status bit.
 dmarx_obd_inj:			.block 1			; table_odb↓o
 								; OBD injection snapshot from CPU1 - one of the
 								; addresses table_odb serializes onto the
@@ -1009,8 +1008,8 @@ dmarx_obd_iscv:			.block 1			; table_odb↓o
 dmarx_obd_o2_sensor:		.block 1			; table_odb↓o ...
 								; OBD O2 snapshot from CPU1 - serialized via
 								; table_odb.
-dmarx_knock:			.block 1			; CA10↓r
-								; CPU1's knock level; indexes
+dmarx_total_retard:		.block 1			; CA10↓r
+								; CPU1's total retard (overrun + knock + limiter); indexes
 								; table_knock_enrichment here to give
 								; var_knock_enrichment.
 dmarx_pw_loop_mode:		.block 1			; CE79↓r
@@ -1148,7 +1147,7 @@ dmatx_ve_corr_map_tps:		.block 2			; loc_CE67↓w
 dmatx_ve_x_pim_x_rpm:		.block 2			; loc_CCA0↓w
 dmatx_scaled_ve:		.block 2			; CC76↓w
 								; The scaled VE value sent to CPU1, where it
-								; enters calc_inj_pw_base as the base of the
+								; enters calc_inj_pw_learned_corr as the base of the
 								; injector pulse-width chain.
 dmatx_rpm_x_5p12:		.block 2			; C97F↓w
 dmatx_warmup_enrichment_157:	.block 1			; CB09↓w
@@ -1167,68 +1166,46 @@ dmatx_unk_15F:			.block 1			; CE39↓w
 dmatx_knock_unk_160:		.block 1			; CE40↓w
 dmatx_max_retard_161:		.block 1			; CD76↓w
 								; Maximum knock retard, from var_max_retard_unk.
-								; CPU1 receives it as dmarx_max_retard_23B_161.
+								; CPU1 receives it as dmarx_max_retard_23A.
 dmatx_lambda_trim_162:		.block 1			; loc_CCDA↓w
 dmatx_ign_timing:		.block 1			; loc_CD27↓w
-								; Primary ignition timing sent to CPU1, selected
-								; there against dmatx_ign_timing_fallback1 by
-								; update_ign_timing_blend.
-dmatx_ign_timing_fallback1:	.block 1			; CC04↓w
-								; = CPU1's dmarx_ign_timing_fallback1 (0xDA offset formula,
-								; exact byte match). table_ign_rpm1(RPM). Used by CPU1's
-								; sub_E865 in place of dmatx_ign_timing when
-								; var_diag_errors_5.0 (knock sensor error) is set.
-dmatx_ign_timing_fallback2:	.block 1			; CC0F↓w
-								; = CPU1's dmarx_ign_timing_fallback2 (0xDA offset,
-								; exact match). table_ign_rpm2(RPM). Same fallback role
-								; as fallback1 above, substituted for dmatx_ign_timing_unk_166
-								; in sub_E865. Was dmatx_ign_timing_unk_165.
-dmatx_ign_timing_unk_166:	.block 1			; CC35↓w
-								; Secondary ignition timing value; CPU1 chooses
-								; between this and dmatx_ign_timing_fallback2
-								; using its clamp-direction flag.
+								; Ignition advance from the main map, sent to CPU1
+								; (dmarx_ign_timing), which starts its base advance
+								; from it in calc_4ms_corrections.
+dmatx_fuel_transient_rpm1:	.block 1			; CC04↓w
+								; = CPU1's dmarx_fuel_transient_rpm1 (0xD9 offset).
+								; table_fuel_transient_rpm1(RPM). A coefficient in CPU1's
+								; update_fuel_transient - transient FUEL, not ignition
+								; timing. CPU1 picks between rpm1 and rpm2 with
+								; var_diag_errors_5.0, which there is only a sign flag.
+								; Was dmatx_ign_timing_fallback1.
+dmatx_fuel_transient_rpm2:	.block 1			; CC0F↓w
+								; = CPU1's dmarx_fuel_transient_rpm2 (0xD9 offset).
+								; table_fuel_transient_rpm2(RPM). The partner of rpm1
+								; above. Was dmatx_ign_timing_fallback2.
+dmatx_fuel_transient_unk_166:	.block 1			; CC35↓w
+								; Transient fuel coefficient; CPU1 chooses between
+								; this and dmatx_unk_167 using its clamp-direction
+								; flag.
 dmatx_unk_167:			.block 1			; CC50↓w
-								; = CPU1's dmarx_unk_241_167 (0xDA offset,
-								; exact match) - the CPU1 name is equally
-								; unresolved (see calc_params' inline
-								; comment), so no further specificity is
-								; available from either side yet.
+								; = CPU1's dmarx_unk_240 (0xD9 offset), a coefficient
+								; in update_fuel_transient. The partner of
+								; dmatx_fuel_transient_unk_166.
 dmatx_unk_168:			.block 1			; CC1A↓w
-								; Purpose unconfirmed. CPU2 writes it once, from an RPM-indexed
-								;   lookup (table_C3EE on 0471, table_C376_rpm on 9661), and CPU1
-								;   reads it at eight sites - in update_diag_obd it BIT-TESTS bits
-								;   3 and 4 (`cmpb` is a bitwise AND, opcode 0xCE). Bit 3 feeds
-								;   var_error_flags2 bit 7, which on the ST205 CPU1 becomes
-								;   diagnostic code 54; bit 4 feeds bit 2.
-								;
-								;   UNRESOLVED CONFLICT - do not build on either side of it.
-								;   Statically, the source table is flat: with the interpolator's
-								;   format now traced (word[0..1] = map_min, byte[2] = map_max,
-								;   then map_max+1 values - see gen3/session_journal.md), this
-								;   table decodes to 0x80 at 800, 2400 and 4000 rpm, so the byte
-								;   should be a constant 0x80 and neither bit 3 nor bit 4 should
-								;   ever be set. The same decode gives a proper rising curve for
-								;   the neighbouring ignition tables and reproduces a breakpoint
-								;   annotation made independently in 9661, so the format is not
-								;   in doubt.
-								;   But diagnostic code 54 is observed on the car. Note that the
-								;   NV diagnostic bytes are OR-only - the commit does
-								;   `or b, nv_diag_errors_2` and never clears - so the bit latches
-								;   once set and a single transient would be enough. Candidates:
-								;   a different CPU2 part in that car, a transient on the
-								;   inter-CPU DMA (CPU1 does no frame-integrity check on the
-								;   received block), or a setter not yet found.
-								; = CPU1's dmarx_iscv_duty (0xDA offset, exact match;
-								; CPU1 originally named it dmarx_unk_242_168, embedding
-								; this address in its own name before being simplified -
-								; see session_journal.md). Base/nominal ISCV duty,
-								; table_C376_rpm(RPM)/32 - refined by CPU1's own idle
-								; control loop (idle_control_system.md). Was dmatx_unk_168.
+								; = CPU1's dmarx_unk_241 (0xD9 offset). table_C376_rpm(RPM) / 32,
+								;   a flat table. CPU1 uses it as a multiplier in the transient fuel
+								;   correction (scale_by_dmarx_241).
+								;   It is NOT an ISC duty, and NOT the byte update_diag_obd bit-tests:
+								;   that is the next one, dmatx_status1_169. An off-by-one offset used
+								;   to pair them wrongly, which made diagnostic code 54 look impossible.
 dmatx_status1_169:		.block 1			; loc_D5B4↓w
+								; = CPU1's dmarx_status1_242 (0xD9 offset). Packed
+								; status bits, see update_dmatx_status_flags. Bit 2
+								; is the heartbeat CPU1 watches.
 dmatx_diag_mode_16A:		.block 1			; CAC6↓r ...
 dmatx_status2_16B:		.block 1			; loc_D5D1↓w
 dmatx_ign_advance_hi_16C:	.block 1			; D1DD↓w
-								; = CPU1's dmarx_ign_advance_hi (0xDA
+								; = CPU1's dmarx_ign_advance_hi_245 (0xD9
 								; offset formula, exact match). Written
 								; once, to the fixed constant 0xC0, right
 								; at factory_selfcheck's entry (before its
@@ -1237,16 +1214,16 @@ dmatx_ign_advance_hi_16C:	.block 1			; D1DD↓w
 								; mode rather than a normal computed
 								; ignition-advance term; not independently
 								; confirmed.
-dmatx_ign_retard_pair:		.block 2			; loc_CD61↓w ...
-								; A PAIR of single-byte ignition retard values, not a 16-bit
+dmatx_ign_cyl_advance_pair:	.block 2			; loc_CD61↓w ...
+								; A PAIR of single-byte ignition ADVANCE values, not a 16-bit
 								;   number. calc_ignition_timing selects a 2-byte entry from
-								;   table_rpm_ignition_retard (by var_flags_45 bit 1) and stores
+								;   table_rpm_ign_cyl_advance (by var_flags_45 bit 1) and stores
 								;   both with one `st d`; zero is stored when the gating flags
 								;   are clear.
 								;   CPU1 then uses ONE of the two, chosen by crank position: in
 								;   bg_ne_process it loads the high byte, and substitutes the low
 								;   byte when va_ne_count_2 < 30h, then adds it to the ignition
-								;   timing. So the two bytes are alternative retard amounts for
+								;   timing. So the two bytes are extra advance amounts for
 								;   different parts of the crank cycle.
 								;   Was word_16D, and previously recorded here as having no writer
 								;   at all - that was a search bug: the scan looked only for names
@@ -2067,20 +2044,19 @@ map_3d_C30C:			.dw 00C0h			; CA80↓o
 
 ;RPM table
 
-table_ign_rpm1:			.dw 0080h			; CBFE↓o
+table_fuel_transient_rpm1:	.dw 0080h			; CBFE↓o
 								; RPM-indexed; result becomes
-								; dmatx_ign_timing_fallback1, one of the two
-								; fallback timing values CPU1 selects between when
-								; its clamp has moved a value.
+								; dmatx_fuel_transient_rpm1, one of the two transient
+								; fuel coefficients CPU1 selects between.
 				.db 06h
 				.db 33h, 53h, 66h, 66h,	6Dh, 80h, 0C0h
 
 ; RPM table
 
-table_ign_rpm2:			.dw 0080h			; CC09↓o
+table_fuel_transient_rpm2:	.dw 0080h			; CC09↓o
 								; RPM-indexed; result becomes
-								; dmatx_ign_timing_fallback2 - the partner of
-								; table_ign_rpm1.
+								; dmatx_fuel_transient_rpm2 - the partner of
+								; table_fuel_transient_rpm1.
 				.db 06h
 				.db 33h, 33h, 80h, 0C0h, 0C0h, 0C0h, 0C0h
 
@@ -2095,7 +2071,7 @@ table_C360_rpm:			.dw 0080h			; CC40↓o
 								; RPM-indexed. Its result multiplied by
 								; table_C370_ect's and divided by 64 gives
 								; dmatx_unk_167, which CPU1 consumes in
-								; scale_by_dmarx_167.
+								; update_fuel_transient (as dmarx_unk_240).
 				.db  06h
 				.db 13h, 20h, 26h, 33h,	26h, 26h, 26h
 
@@ -2127,9 +2103,8 @@ table_C370_ect:			.db  1Fh			; CC38↓o
 ; RPM table
 
 table_C376_rpm:			.dw 0080h			; CC12↓o
-								; RPM-indexed; the result becomes dmatx_unk_168,
-								; the ISC duty CPU1 cross-checks against DOUT.3 in
-								; its relay health monitor.
+								; RPM-indexed; the result becomes dmatx_unk_168, a
+								; multiplier in CPU1's transient fuel correction.
 				.db  02h
 				.db  80h ; Ç			; 800 rpm
 				.db  80h ; Ç			; 2400 rpm
@@ -2278,7 +2253,7 @@ table_rpm_knock_map_enrich:	.dw 0200h			; CA21↓o
 ; index	= knock	 0, 32,	64, 96,	128
 ;*******************************************************************************
 table_knock_enrichment:		.db 00h				; CA12↓o
-								; Indexed by dmarx_knock (CPU1's knock level);
+								; Indexed by dmarx_total_retard (CPU1's total retard);
 								; result -> var_knock_enrichment.
 				.db 80h
 				.db 00h, 0Eh, 16h, 1Fh,	28h
@@ -2301,10 +2276,9 @@ table_ignition_retard:		.db 00h, 09h, 11h, 1Ah		; CD16↓o
 								; var_flags_45 bit and reached only when b < 0x3A.
 
 
-table_rpm_ignition_retard:	.dw 0000h			; CD57↓o
-								; RPM-indexed ignition retard, selected against
-								; table_ignition_retard by var_flags_40.0 /
-								; var_flags_45.0.
+table_rpm_ign_cyl_advance:	.dw 0000h			; CD57↓o
+								; RPM-indexed extra ignition ADVANCE, two bytes per
+								; entry -> dmatx_ign_cyl_advance_pair.
 				.dw 001Ah
 
 
@@ -3390,7 +3364,7 @@ reset_vector:							; FFFE↓o
 
 clear_variables:
 ; Zero-fills the working-variable region: var_flags_40-clear_vars_end byte-wise,
-; then var_ne_count-dmatx_ign_retard_pair word-wise. Falls into loc_C88E below.
+; then var_ne_count-dmatx_ign_cyl_advance_pair word-wise. Falls into loc_C88E below.
 ; (A wider, separate clear runs later at runtime - see loc_D2E9.)
 				clr	a
 				clr	b
@@ -3404,7 +3378,7 @@ clear_variables_low:						; C883↓j
 
 clear_variables_high:						; C88C↓j
 				st	d, [y]			; clear	16 bits	at a time
-				cmp	y, #(dmatx_ign_retard_pair+1) ; reached end of block?
+				cmp	y, #(dmatx_ign_cyl_advance_pair+1) ; reached end of block?
 				ble	clear_variables_high	; loop back if not
 ; End of function clear_variables
 
@@ -3778,7 +3752,7 @@ main_continue_2:						; loc_C9E0↑j
 ; order:
 ;
 ; 1) (main_continue_2, CA06-CAD7) var_knock_enrichment (RPM>2000rpm &&
-;    ECT>31C gated, table_knock_enrichment indexed by dmarx_knock) feeds
+;    ECT>31C gated, table_knock_enrichment indexed by dmarx_total_retard) feeds
 ;    var_knock_fuel_enrichment (open/closed-loop MAP-gated map lookup +
 ;    knock enrichment, closed_loop/open_loop labels), which combines with
 ;    var_throttle_enrichment (TPS/ECT 3D map) via a min() - the smallest
@@ -3815,7 +3789,7 @@ loc_CA06:							; Check	RPM against 2000rpm
 				bcs	no_knock_enrich		; Jump if RPM is less than 2000rpm
 				cmp	#9Eh, dmarx_ect		; Check	coolant	temp against 31c
 				bcs	no_knock_enrich		; Jump if coolant less than 31c
-				ld	b, dmarx_knock
+				ld	b, dmarx_total_retard
 				ld	y, #table_knock_enrichment
 				jsr	table_rB_fixed_32_interpolate
 
@@ -4188,7 +4162,7 @@ locret_CBFB:							; CBEE↑j
 
 ; ---------------------------------------------------------------------------
 ; calc_params: per-cycle ignition timing + fuel VE terms, sent to CPU1
-; over the shared inter-MCU DMA buffer (CPU1_addr = CPU2_addr + 0xDA,
+; over the shared inter-MCU DMA buffer (CPU1_addr = CPU2_addr + 0xD9,
 ; confirmed - see CLAUDE.md and docs/fuel_calculation_system.md). Falls
 ; into calc_ignition_timing after (see that header above) - not a real
 ; jsr/ret subroutine, so no register calling convention; reads/writes the
@@ -4197,30 +4171,30 @@ locret_CBFB:							; CBEE↑j
 ; Reads: var_rpm_x_5p12, dmarx_pim, dmarx_pim2, dmarx_lambda_state,
 ;   var_spd, dmarx_flags_1, dmarx_cnt_startup, dmarx_unk_D6 (via
 ;   dmarx_lambda_state), var_ne_sum, var_rpm_smooth_ea
-; Writes: dmatx_ign_timing_fallback1, dmatx_ign_timing_fallback2,
-;   dmatx_unk_168, dmatx_ign_timing_unk_166, dmatx_unk_167, var_map_ve,
+; Writes: dmatx_fuel_transient_rpm1, dmatx_fuel_transient_rpm2,
+;   dmatx_unk_168, dmatx_fuel_transient_unk_166, dmatx_unk_167, var_map_ve,
 ;   dmatx_scaled_ve, var_ve_x_pim_x_rpm, dmatx_ve_x_pim_x_rpm,
 ;   dmatx_lambda_trim_162, var_map_temp_x
 ; ---------------------------------------------------------------------------
 
 calc_params:							; loc_CBE9↑j
 
-; dmatx_ign_timing_fallback1 = table_ign_rpm1(RPM) - see that variable's
+; dmatx_fuel_transient_rpm1 = table_fuel_transient_rpm1(RPM) - see that variable's
 ; own declaration comment above for its CPU1 cross-reference/role.
 
 				ld	d, var_rpm_x_5p12
-				ld	y, #table_ign_rpm1
+				ld	y, #table_fuel_transient_rpm1
 				jsr	table_rD_fixed16_interpolate
-				st	a, dmatx_ign_timing_fallback1
+				st	a, dmatx_fuel_transient_rpm1
 
 
-; dmatx_ign_timing_fallback2 = table_ign_rpm2(RPM) - see its declaration
+; dmatx_fuel_transient_rpm2 = table_fuel_transient_rpm2(RPM) - see its declaration
 ; comment above.
 
 				ld	d, var_rpm_x_5p12
-				ld	y, #table_ign_rpm2
+				ld	y, #table_fuel_transient_rpm2
 				jsr	table_rD_fixed16_interpolate
-				st	a, dmatx_ign_timing_fallback2
+				st	a, dmatx_fuel_transient_rpm2
 
 
 ; dmatx_unk_168 = table_C376_rpm(RPM)/32 - see its declaration comment
@@ -4232,7 +4206,7 @@ calc_params:							; loc_CBE9↑j
 				st	a, dmatx_unk_168
 
 
-; dmatx_ign_timing_unk_166 = (table_C356_rpm(RPM) * table_C36A_ect(ECT))/64,
+; dmatx_fuel_transient_unk_166 = (table_C356_rpm(RPM) * table_C36A_ect(ECT))/64,
 ; saturated - see its declaration comment above.
 
 				ld	y, #table_C36A_ect
@@ -4248,7 +4222,7 @@ calc_params:							; loc_CBE9↑j
 				ld	x, var_map_temp_x
 				jsr	mult_rArX
 				jsr	divide_rD_64_saturate
-				st	b, dmatx_ign_timing_unk_166
+				st	b, dmatx_fuel_transient_unk_166
 
 
 ; dmatx_unk_167 = (table_C360_rpm(RPM) * table_C370_ect(ECT))/64, saturated
@@ -4271,8 +4245,8 @@ calc_params:							; loc_CBE9↑j
 
 ; ---------------------------------------------------------------------------
 ; Fuel VE / speed-density section - the CPU2 side of CPU1's
-; calc_inj_pw_base (3S-GTE/D151803-9651). Every term here is sent to CPU1
-; over the shared DMA buffer (CPU1_addr = CPU2_addr + 0xDA - see CLAUDE.md).
+; calc_inj_pw_learned_corr (3S-GTE/D151803-9651). Every term here is sent to CPU1
+; over the shared DMA buffer (CPU1_addr = CPU2_addr + 0xD9 - see CLAUDE.md).
 ; Items 3/4 (dmatx_ve_corr_map/dmatx_ve_corr_map_tps) are NOT computed
 ; here - they're inside calc_ignition_timing (near loc_CE67), interspersed
 ; with unrelated ignition-retard-map and PORTB output logic; see that
@@ -4352,7 +4326,7 @@ loc_CCA0:							; CC9B↑j
 ; dmatx_lambda_trim_162 = an RPM/gear/speed-gated clamp, computed only while
 ; dmarx_lambda_state is non-negative (see loc_C9BC's header above for
 ; what that means) - confirming the "deceleration/overrun-related" guess:
-; = CPU1's dmarx_lambda_trim (0xDA offset formula, exact match), consumed
+; = CPU1's dmarx_lambda_trim_23B (0xD9 offset), consumed
 ; by calc_4ms_corrections' lambda/AFR trim path (not itself deep-dived -
 ; CPU1 work).
 
@@ -4426,7 +4400,7 @@ loc_CCE6:							; CCE1↑j
 ;   dmarx_ect, dmarx_unk_D4, dmarx_tham, var_flags_40, var_flags_41,
 ;   var_flags_45, dmarx_var_flags_46, PORTD_ASRIN, var_flags_44, var_cnt8ms_B0,
 ;   var_rpm_div_25
-; Writes: var_pim2_peak, dmatx_ign_timing, var_flags_45, dmatx_ign_retard_pair,
+; Writes: var_pim2_peak, dmatx_ign_timing, var_flags_45, dmatx_ign_cyl_advance_pair,
 ;   var_max_retard_unk, dmatx_max_retard_161, var_cnt32ms_B2,
 ;   var_cnt16ms_B1, var_cnt_C1, var_cnt8ms_B0, var_cnt32ms_B3,
 ;   var_tham_enrich_unk, dmatx_tham_enrich, PORTB, var_flags_47, var_flags_48,
@@ -4519,15 +4493,15 @@ loc_CD4D:							; CD3E↑j ...
 				clrb	bit0, var_flags_45	; Clear	flag as	ECT < 55c
 
 loc_CD4F:							; CD48↑j
-; dmatx_ign_retard_pair: table_rpm_ignition_retard entry (selected by var_flags_45.1,
-; the high-RPM latch above) when var_flags_40.0 is set AND var_flags_45.0
-; (the cold/off-boost latch) is set; 0 otherwise. Computed but its
-; consumer isn't in this function - not traced further.
+; dmatx_ign_cyl_advance_pair: table_rpm_ign_cyl_advance entry (selected by var_flags_45.1,
+; the high-RPM latch above) when var_flags_40.0 is CLEAR and var_flags_45.0
+; (coolant above 61c and enough manifold pressure) is set; 0 otherwise. CPU1's
+; iv6_ne_process adds one byte or the other to the ignition angle.
 				clr	a
 				clr	b
 				tbbs	bit0, var_flags_40, loc_CD61
 				tbbc	bit0, var_flags_45, loc_CD61
-				ld	y, #table_rpm_ignition_retard
+				ld	y, #table_rpm_ign_cyl_advance
 				tbbc	bit1, var_flags_45, loc_CD5F
 				inc	y
 				inc	y
@@ -4536,11 +4510,11 @@ loc_CD5F:							; CD5A↑j
 				ld	d, y + 00h
 
 loc_CD61:							; CD51↑j ...
-				st	d, dmatx_ign_retard_pair
+				st	d, dmatx_ign_cyl_advance_pair
 
 ; var_max_retard_unk / dmatx_max_retard_161 = map_max_knock_retard_C546
 ; (RPM, var_pim2_peak) - the per-condition ceiling on knock retard,
-; relayed to CPU1 (= CPU1's dmarx_max_retard_23B_161, confirmed via the
+; relayed to CPU1 (= CPU1's dmarx_max_retard_23A, confirmed via the
 ; DMA offset formula - see fuel_calculation_system.md) where it bounds
 ; the knock-retard integrator.
 
@@ -5284,18 +5258,18 @@ update_odb_flags:						; D336↓p
 ;   bit0 - any of var_enrichment_unk_53/FE/100 nonzero ("after start
 ;          enrichment" active)
 ;   bit1 - var_warmup_enrichment_FD nonzero (warm-up enrichment active)
-;   bit5 - dmarx_var_flags_46.1 clear (open-loop mode)
-;   bit6 - dmarx_add_enrichment_DB nonzero (additional enrichment active)
+;   bit5 - dmarx_var_flags_46.1 set (closed-loop mode)
+;   bit6 - dmarx_knock_retard_applied nonzero (knock retard active)
 ;
 ; var_odb_flags2:
-;   bit7 - dmarx_var_flags_46.4 clear (diagnostic condition not good)
-;   bit4 - dmarx_adc_lambda negative
+;   bit7 - dmarx_var_flags_46.4 set (diagnostic condition not good)
+;   bit4 - dmarx_adc_lambda negative (rich)
 ;   bit3 - always set (marked "Unused (Neutral switch on A/T)" in a
 ;          pre-existing comment - a placeholder bit, not read from
 ;          real hardware)
-;   bit2 - dmarx_flags_1.5 clear (A/C switch)
-;   bit1 - dmarx_flags_1.2 clear (idle switch closed)
-;   bit0 - var_input_bits.2 clear (starter running)
+;   bit2 - dmarx_flags_1.5 set (A/C switch)
+;   bit1 - dmarx_flags_1.2 set (idle switch closed)
+;   bit0 - var_input_bits.2 set (starter running)
 ; ---------------------------------------------------------------------------
 				tbbc	bit1, var_input_bits, loc_D0FC
 				clr	a
@@ -5316,12 +5290,12 @@ loc_D0C8:							; D0C4↑j
 
 loc_D0CE:							; D0CA↑j
 				tbbc	bit1, dmarx_var_flags_46, loc_D0D3
-				or	a, #20h			; Open loop mode
+				or	a, #20h			; Closed loop mode
 
 loc_D0D3:							; loc_D0CE↑j
-				ld	b, dmarx_add_enrichment_DB
+				ld	b, dmarx_knock_retard_applied
 				beq	loc_D0D9
-				or	a, #40h			; Additional enrichment
+				or	a, #40h			; Knock retard active
 
 loc_D0D9:							; D0D5↑j
 				st	a, var_obd_flags1
@@ -5983,7 +5957,7 @@ int_vector_e_asr2:						; FFFA↓o
 ; int_vector_e_asr2: NE (crank position) hardware ISR, fires on every edge
 ;
 ; Updates var_ne_count, a position(0-5)/cylinder(0/1/2/3, top nibble)
-; counter - the same 24-pulses-per-rev, 6-per-cylinder scheme as CPU1's NE
+; counter - the same 24-pulses-per-720-deg, 6-per-cylinder scheme as CPU1's NE
 ; processing (docs/ignition_system.md), with the same G1/G2 sync markers
 ; (G2 sync at counter value 0x35, G1 sync at 0x15 - g2_low/g1_low below
 ; check PORTD_ASRIN bits 0/1; CPU2 reads G1/G2 directly off those pins
@@ -6589,18 +6563,18 @@ update_dmatx_status_flags:					; loc_D38B↑p
 ; built by clearing A then OR-ing in a bit per condition:
 ;
 ; dmatx_status1_169:
-;   bit2 = var_flags_40.6 clear
-;   bit3 = var_flags_47.2 clear
-;   bit4 = var_flags_47.3 clear
-;   bit5 = var_enrich_flags.6 clear
-;   bit6 = var_enrich_flags.5 clear
+;   bit2 = var_flags_40.6 set (heartbeat, watched by CPU1)
+;   bit3 = var_flags_47.2 set
+;   bit4 = var_flags_47.3 set
+;   bit5 = var_enrich_flags.6 set
+;   bit6 = var_enrich_flags.5 set
 ;
 ; dmatx_status2_16B:
-;   bit0 = var_input_bits.6 clear
-;   bit1 = var_input_bits.7 clear
-;   bit2 = PORTC.7 clear
-;   bit3 = var_input_bits.5 clear
-;   bit4 = PORTD_ASRIN.5 clear
+;   bit0 = var_input_bits.6 set
+;   bit1 = var_input_bits.7 set
+;   bit2 = PORTC.7 set
+;   bit3 = var_input_bits.5 set
+;   bit4 = PORTD_ASRIN.5 set
 ;
 ; Physical meaning of the individual source bits beyond their existing
 ; names/ports is not confirmed - this just establishes that these two

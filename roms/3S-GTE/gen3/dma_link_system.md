@@ -69,17 +69,18 @@ elsewhere:
   `dmatx_tps`, `adc_handler_ect` → `dmatx_ect`, `adc_handler_tha` →
   `dmatx_tha`, `adc_handler_tham` → `dmatx_tham`, `adc_handler_battery` →
   `dmatx_battery`, `adc_handler_throttle_closed` → `dmatx_adc_lambda`.
-- **`copy_dma_tx` marshals the rest every 4 ms.** Called from
-  `iv6_4ms_process` (and once at init). It is straight-line: load a source
+- **`copy_dma_tx` marshals the rest every 8 ms.** Called from
+  `iv6_4ms_process`'s 8 ms sub-slot `loc_F870` (and once at init), so a frame goes
+  out every 4 ms but these fields change only every second one. It is straight-line: load a source
   variable, store it to its slot. When the NV trims are not yet valid
   (`var_flags_42.0` clear) it substitutes fixed defaults — `0x50` for
-  `dmatx_nv_trim_pim`, `0x00` for `dmatx_nv_trim_o2` — rather than sending
+  `dmatx_nv_baro`, `0x00` for `dmatx_nv_trim_o2` — rather than sending
   garbage. It also *builds* `dmatx_flags_1` bit by bit from six unrelated
   CPU1 conditions (see the table).
 - **Written from their own subsystems:** `dmatx_pim` by `calc_dmatx_pim`,
   `dmatx_obd_inj`/`dmatx_obd_iscv` by `update_diag_obd`, `dmatx_obd_o2_sensor`
   by the OBD output code, `dmatx_ign_obd` by `bg_ne_process`,
-  `dmatx_ign_corr_cpu2` by `knock_processing`, `dmatx_knock_retard` by
+  `dmatx_knock_retard_applied` by `knock_processing`, `dmatx_total_retard` by
   `check_clear_speed_limiter_rev`.
 
 ### 2.2 Kicking the transfer: `start_dma`
@@ -92,9 +93,9 @@ with `cmpb`, i.e. **bit-tested**, never compared as a number:
 
 ```
 ld   a, TIMER3
-cmpb a, #40h        ; bit 6 set  -> loc_F8AB (skip the TX kick)
+cmpb a, #40h        ; bit 6 CLEAR -> loc_F8AB (skip the TX kick)
 beq  loc_F8AB
-cmpb a, #08h        ; bit 3 clear -> loc_F899 (kick TX)
+cmpb a, #08h        ; bit 3 SET   -> loc_F899 (kick TX)
 bne  loc_F899
 ```
 
@@ -183,19 +184,19 @@ sites). Sizes in bytes.
 | 0A | `0x20A` | `dmatx_tha` | 1 | `adc_handler_tha` | `0xCF` | `dmarx_tha` | enrichment decay, `drive_DOUT0`, THA tables |
 | 0B | `0x20B` | `dmatx_tham` | 1 | `adc_handler_tham` | `0xD0` | `dmarx_tham` | `calc_ignition_timing`, `drive_DOUT2_tvsv`, `table_C3BB_tham` |
 | 0C | `0x20C` | `dmatx_battery` | 1 | `adc_handler_battery` | `0xD1` | `dmarx_battery` | `drive_DOUT2_tvsv` |
-| 0D | `0x20D` | `dmatx_nv_trim_pim` | 1 | `copy_dma_tx` ← `var_nv_trim_unk_98`, else `0x50` | `0xD2` | `dmarx_nv_trim_pim` | **none found** — see §6 |
-| 0E | `0x20E` | `dmatx_cmd_startup_20E` | 1 | `copy_dma_tx` ← `var_cnt_startup` | `0xD3` | `dmarx_cnt_startup` | `calc_params`, `check_startup` |
+| 0D | `0x20D` | `dmatx_nv_baro` | 1 | `copy_dma_tx` ← `var_nv_baro`, else `0x50` | `0xD2` | `dmarx_nv_baro` | **none found** — see §6 |
+| 0E | `0x20E` | `dmatx_cnt_startup_20E` | 1 | `copy_dma_tx` ← `var_cnt_startup` | `0xD3` | `dmarx_cnt_startup` | `calc_params`, `check_startup` |
 | 0F | `0x20F` | `dmatx_cnt_unk_20F` | 1 | `copy_dma_tx` ← `var_cnt_EA` | `0xD4` | `dmarx_unk_D4` | `calc_ignition_timing`, enrichment decay, `drive_DOUT2_tvsv` |
 | 10 | `0x210` | `dmatx_nv_trim_o2` | 1 | `copy_dma_tx` ← `var_nv_trim_unk_96`, else `0x00` | `0xD5` | `dmarx_nv_trim_o2` | `decay_enrichment_unk_FE`, `table_C393` |
 | 11 | `0x211` | `dmatx_lambda_state` | 1 | `copy_dma_tx` ← `var_lambda_state` | `0xD6` | `dmarx_lambda_state` | `calc_params`, `main_continue` |
 | 12 | `0x212` | `dmatx_adc_lambda` | 1 | `adc_handler_throttle_closed` | `0xD7` | `dmarx_adc_lambda` | `update_odb_flags`, OBD output |
 | 13 | `0x213` | `dmatx_knock_retard_info` | 3 | `copy_dma_tx` ← `nv_table_knock_info` (+2) | `0xD8` | `dmarx_knock_info` | `drive_DOUT0` |
-| 16 | `0x216` | `dmatx_ign_corr_cpu2` | 1 | `knock_processing` ← `dmarx_max_retard_23A` | `0xDB` | `dmarx_add_enrichment_DB` | `update_odb_flags` (non-zero test only) — **see §6** |
+| 16 | `0x216` | `dmatx_knock_retard_applied` | 1 | `knock_processing` ← `dmarx_max_retard_23A` | `0xDB` | `dmarx_knock_retard_applied` | `update_odb_flags` (non-zero test only) — **see §6** |
 | 17 | `0x217` | `dmatx_obd_inj` | 1 | `update_diag_obd` | `0xDC` | `dmarx_obd_inj` | `next_odb_byte` via `table_odb` — see §6 |
 | 18 | `0x218` | `dmatx_ign_obd` | 1 | `bg_ne_process` | `0xDD` | `dmarx_obd_ign` | `next_odb_byte` via `table_odb` — see §6 |
 | 19 | `0x219` | `dmatx_obd_iscv` | 1 | `update_diag_obd` | `0xDE` | `dmarx_obd_iscv` | `next_odb_byte` via `table_odb` — see §6 |
 | 1A | `0x21A` | `dmatx_obd_o2_sensor` | 1 | OBD output code | `0xDF` | `dmarx_obd_o2_sensor` | `next_odb_byte` via `table_odb`, `output_odb_bit` |
-| 1B | `0x21B` | `dmatx_knock_retard` | 1 | `check_clear_speed_limiter_rev` | `0xE0` | `dmarx_knock` | `table_knock_enrichment`, `main_continue_2` |
+| 1B | `0x21B` | `dmatx_total_retard` | 1 | `check_clear_speed_limiter_rev` | `0xE0` | `dmarx_total_retard` | `table_knock_enrichment`, `main_continue_2` |
 | 1C | `0x21C` | `dmatx_pw_loop_mode` | 1 | `copy_dma_tx` ← `var_pw_loop_mode` | `0xE1` | `dmarx_pw_loop_mode` | `drive_DOUT0` — see §6 |
 | 1D | `0x21D` | `dmatx_tps_delta` | 1 | **no writer found** *(on this pair — see below)* | `0xE2` | `dmarx_tps_delta_E2` | **none** *(on this pair)* |
 | 1E | `0x21E` | `dmatx_error_flags1` | 1 | `copy_dma_tx` ← `var_error_flags1` (`st d`, both bytes) | `0x4B` | `dmarx_unk_4B` (2) | `drive_DOUT0` |
@@ -241,12 +242,15 @@ layout is shared but which fields are populated is not.
 
 | bit | set when |
 |-----|----------|
-| 0 | `var_flags_4E_copy_2 & 0x80 == 0` |
-| 1 | `var_flags_4F_saved & 0x04 == 0` |
+| 0 | `var_flags_4E_copy_2` bit 7 **set** (boost cut active) |
+| 1 | `var_flags_4F_saved` bit 2 **set** |
 | 2 | `var_io_input1.1` set (throttle closed / IDL) |
-| 3 | `var_flags_4E_copy2 & 0x01 == 0` |
+| 3 | `var_flags_4E_copy2` bit 0 **set** |
 | 4 | `var_flags_4D.2` set |
-| 5 | `var_io_input1.3` set |
+| 5 | `var_io_input1.3` set (PORTA.4; CPU2 reports it as an A/C switch) |
+
+Bits 0, 1 and 3 are tested with `cmpb`/`beq`, which skips the `or` when the bit is
+**clear**. This table used to have those three reversed.
 
 The name spellings differ between the two sides at a few slots
 (`cmd_startup`/`cnt_startup` — the CPU1 spelling is surely a typo for "cnt";
@@ -263,10 +267,10 @@ These are cosmetic: the slot is the same on both sides.
 
 34 bytes at `0x14D`-`0x16E` on CPU2, arriving at `0x226`-`0x247` on CPU1. The
 window fits the variables exactly: it starts on the first byte of
-`dmatx_ve_corr_map` and ends on the last byte of `dmatx_ign_retard_pair`, and
+`dmatx_ve_corr_map` and ends on the last byte of `dmatx_ign_cyl_advance_pair`, and
 sizes between them total precisely 34. That is what fixes the offset at
 `+0xD9` -- at `+0xDA` the window would begin mid-variable and truncate
-`dmatx_ign_retard_pair`, whose low byte would never be sent.
+`dmatx_ign_cyl_advance_pair`, whose low byte would never be sent.
 
 As in the other direction, `ASR3` points straight at the first live variable
 and the engine streams RAM, so **neither transmit path has a packing buffer**
@@ -282,7 +286,7 @@ for nearly all of it:
   `dmatx_max_retard_161`, `dmatx_tham_enrich`, `dmatx_unk_15F`,
   `dmatx_knock_unk_160`, `dmatx_ve_corr_map` and `dmatx_ve_corr_map_tps`.
 - **`calc_params`** writes seven: both ignition fallbacks,
-  `dmatx_ign_timing_unk_166`, `dmatx_unk_167`, `dmatx_unk_168`,
+  `dmatx_fuel_transient_unk_166`, `dmatx_unk_167`, `dmatx_unk_168`,
   `dmatx_scaled_ve`, `dmatx_ve_x_pim_x_rpm` and `dmatx_lambda_trim_162`.
 - **The enrichment decay chain** fills the `0x157`-`0x15D` run, and several of
   those slots have *two* writers -- one stage of the chain producing a value
@@ -329,34 +333,34 @@ runs in interrupt context where the other direction's runs in `main_loop`.
 
 | CPU2 addr | CPU2 name | sz | CPU2 writer | CPU1 addr | CPU1 name | CPU1 readers |
 |-----------|-----------|---:|-------------|-----------|-----------|--------------|
-| `0x14D` | `dmatx_ve_corr_map` | 2 | `calc_ignition_timing` | `0x226` | `dmarx_ve_corr_map` | `calc_inj_pw_base` |
-| `0x14F` | `dmatx_ve_corr_map_tps` | 2 | `calc_ignition_timing` | `0x228` | `dmarx_ve_corr_map_tps` | `calc_inj_pw_base` |
-| `0x151` | `dmatx_ve_x_pim_x_rpm` | 2 | `calc_params` | `0x22A` | `dmarx_ve_x_pim_x_rpm` | `calc_inj_pw_base` |
+| `0x14D` | `dmatx_ve_corr_map` | 2 | `calc_ignition_timing` | `0x226` | `dmarx_ve_corr_map` | `calc_inj_pw_learned_corr` |
+| `0x14F` | `dmatx_ve_corr_map_tps` | 2 | `calc_ignition_timing` | `0x228` | `dmarx_ve_corr_map_tps` | `calc_inj_pw_learned_corr` |
+| `0x151` | `dmatx_ve_x_pim_x_rpm` | 2 | `calc_params` | `0x22A` | `dmarx_ve_x_pim_x_rpm` | `calc_inj_pw_learned_corr` |
 | `0x153` | `dmatx_scaled_ve` | 2 | `calc_params` | `0x22C` | `dmarx_scaled_ve` | `no_enrichment` |
 | `0x155` | `dmatx_rpm_x_5p12` | 2 | `main_loop` | `0x22E` | `dmarx_rpm_x_5p12` | `watchdog_kick` |
-| `0x157` | `dmatx_warmup_enrichment_157` | 1 | `main_continue_3` | `0x230` | `dmarx_warmup_enrichment_230` | `calc_inj_pw_base, no_enrichment` |
-| `0x158` | `dmatx_enrichment_unk_158` | 1 | `main_continue_3, decay_..._53` | `0x231` | `dmarx_enrichment_unk_231` | `calc_inj_pw_base, closed_loop_control, no_enrichment` |
+| `0x157` | `dmatx_warmup_enrichment_157` | 1 | `main_continue_3` | `0x230` | `dmarx_warmup_enrichment_230` | `calc_inj_pw_learned_corr, no_enrichment` |
+| `0x158` | `dmatx_enrichment_unk_158` | 1 | `main_continue_3, decay_..._53` | `0x231` | `dmarx_enrichment_unk_231` | `calc_inj_pw_learned_corr, closed_loop_control, no_enrichment` |
 | `0x159` | `dmatx_enrichment_unk_159` | 1 | `decay_..._53, decay_..._FE` | `0x232` | `dmarx_enrichment_unk_232` | `OBD path only` |
 | `0x15A` | `dmatx_enrichment_unk_15A` | 1 | `decay_..._FE, decay_..._100` | `0x233` | `dmarx_enrichment_unk_233` | `no_enrichment` |
 | `0x15B` | `dmatx_unk_enrich` | 1 | `decay_enrichment_unk_FE` | `0x234` | `dmarx_unk_enrich` | `no_enrichment` |
 | `0x15C` | `dmatx_tham_enrich` | 1 | `calc_ignition_timing` | `0x235` | `dmarx_tham_enrich` | `no_enrichment` |
-| `0x15D` | `dmatx_enrichment_unk_15D` | 1 | `decay_..._100, decay_var_..._103` | `0x236` | `dmarx_enrichment_unk_236` | `calc_inj_pw_base, calc_iscv, closed_loop_control` |
+| `0x15D` | `dmatx_enrichment_unk_15D` | 1 | `decay_..._100, decay_var_..._103` | `0x236` | `dmarx_enrichment_unk_236` | `calc_inj_pw_learned_corr, calc_iscv, closed_loop_control` |
 | `0x15E` | `dmatx_fuel_enrichment` | 1 | `open_loop` | `0x237` | `dmarx_fuel_enrichment` | `apply_enrich_and_trims` |
 | `0x15F` | `dmatx_unk_15F` | 1 | `calc_ignition_timing` | `0x238` | `dmarx_unk_238` | none -- see §6 |
 | `0x160` | `dmatx_knock_unk_160` | 1 | `calc_ignition_timing` | `0x239` | `dmarx_knock_unk_239` | `check_set_overrun_flag` |
 | `0x161` | `dmatx_max_retard_161` | 1 | `calc_ignition_timing` | `0x23A` | `dmarx_max_retard_23A` | `knock_processing` |
 | `0x162` | `dmatx_lambda_trim_162` | 1 | `calc_params` | `0x23B` | `dmarx_lambda_trim_23B` | `no_enrichment` |
 | `0x163` | `dmatx_ign_timing` | 1 | `calc_ignition_timing` | `0x23C` | `dmarx_ign_timing` | `update_cyl_rpm_dev` |
-| `0x164` | `dmatx_ign_timing_fallback1` | 1 | `calc_params` | `0x23D` | `dmarx_ign_timing_fallback1` | `update_ign_timing_blend` |
-| `0x165` | `dmatx_ign_timing_fallback2` | 1 | `calc_params` | `0x23E` | `dmarx_ign_timing_fallback2` | `update_ign_timing_blend` |
-| `0x166` | `dmatx_ign_timing_unk_166` | 1 | `calc_params` | `0x23F` | `dmarx_ign_timing_unk_23F` | `update_ign_timing_blend, table_ign_blend_weight` |
-| `0x167` | `dmatx_unk_167` | 1 | `calc_params` | `0x240` | `dmarx_unk_240` | `update_ign_timing_blend, table_ign_blend_weight` |
+| `0x164` | `dmatx_fuel_transient_rpm1` | 1 | `calc_params` | `0x23D` | `dmarx_fuel_transient_rpm1` | `update_fuel_transient` |
+| `0x165` | `dmatx_fuel_transient_rpm2` | 1 | `calc_params` | `0x23E` | `dmarx_fuel_transient_rpm2` | `update_fuel_transient` |
+| `0x166` | `dmatx_fuel_transient_unk_166` | 1 | `calc_params` | `0x23F` | `dmarx_fuel_transient_unk_23F` | `update_fuel_transient, table_fuel_transient_weight` |
+| `0x167` | `dmatx_unk_167` | 1 | `calc_params` | `0x240` | `dmarx_unk_240` | `update_fuel_transient, table_fuel_transient_weight` |
 | `0x168` | `dmatx_unk_168` | 1 | `calc_params` | `0x241` | `dmarx_unk_241` | `scale_by_dmarx_241` |
-| `0x169` | `dmatx_status1_169` | 1 | `update_dmatx_status_flags` | `0x242` | `dmarx_status1_242` | `update_diag_obd, calc_inj_pw_base, check_open_or_closed_loop, read_nv_afr_trim, update_lambda_stft, iv6_4ms_process` |
+| `0x169` | `dmatx_status1_169` | 1 | `update_dmatx_status_flags` | `0x242` | `dmarx_status1_242` | `update_diag_obd, calc_inj_pw_learned_corr, check_open_or_closed_loop, read_nv_afr_trim, update_fuel_trim_slow, iv6_4ms_process` |
 | `0x16A` | `dmatx_diag_mode_16A` | 1 | `output_odb_bit_return` | `0x243` | `dmarx_diag_mode_243` | `check_clear_speed_limiter_rev` |
 | `0x16B` | `dmatx_status2_16B` | 1 | `update_dmatx_status_flags` | `0x244` | `dmarx_status2_244` | `watchdog_kick` |
 | `0x16C` | `dmatx_ign_advance_hi_16C` | 1 | `factory_selfcheck` | `0x245` | `dmarx_ign_advance_hi_245` | `watchdog_kick` |
-| `0x16D` | `dmatx_ign_retard_pair` | 2 | `calc_ignition_timing` | `0x246-0x247` | `dmarx_ign_retard_hi / dmarx_ign_retard_lo` | `bg_ne_process_F108, clear_variables` |
+| `0x16D` | `dmatx_ign_cyl_advance_pair` | 2 | `calc_ignition_timing` | `0x246-0x247` | `dmarx_ign_cyl_advance_hi / dmarx_ign_cyl_advance_lo` | `bg_ne_process_F108, clear_variables` |
 
 `dmarx_status1_242` is the most-consumed byte in this direction, and it is the
 one `update_diag_obd` bit-tests: bit 3 of it becomes diagnostic code 54 on the
@@ -366,8 +370,8 @@ ST205. See `session_journal.md` § *Diagnostic 54 traced end to end*.
 
 Recorded rather than resolved.
 
-**One field is sent and never read: `nv_trim_pim`.** Re-checked after the `table_odb` lesson below — it appears in no `.dw`/`.db` table either, only its own declaration. No reader for
-`dmarx_nv_trim_pim` was found on CPU2. `ecu_overview.md` describes it as a live
+**One field is sent and never read: `nv_baro`.** Re-checked after the `table_odb` lesson below — it appears in no `.dw`/`.db` table either, only its own declaration. No reader for
+`dmarx_nv_baro` was found on CPU2. `ecu_overview.md` describes it as a live
 term in the frame; on this evidence it is transmitted and ignored. As always,
 an indexed read would not show up — but see the correction immediately below
 for how easily that conclusion goes wrong.
@@ -389,15 +393,12 @@ before trusting a "no reader" claim:
   result that splits a group like that should be treated as a bug in the
   search, not a finding.
 
-**Slot `0x216`: CPU1 echoes a CPU2 byte back.** `knock_processing` writes
-`dmatx_ign_corr_cpu2` from `dmarx_max_retard_23A` — a value CPU2 sent in the
-previous frame (§5.4, CPU2 `0x161`) — so this slot is a loopback, not a CPU1
-computation. CPU2 reads it only in `update_odb_flags`, as a non-zero test
-feeding an OBD status bit. Neither name is supported by its own side's code:
-CPU1's says "ignition correction", CPU2's says "add enrichment", and what
-actually travels is CPU2's own max-retard value coming back. Worth noting the
-round trip is two frames: CPU2 computes it in `calc_ignition_timing`, CPU1
-receives and re-sends it, CPU2 reads it back a tick later.
+**Slot `0x216` is the knock retard CPU1 is applying.** `knock_processing` computes
+`max(0, dmarx_max_retard_23A − (learned − var_knock_retard))`, so it equals CPU2's own
+maximum only when the learned value has fallen to the current retard. An earlier
+version of this section called it a plain loopback. CPU2 reads it only in
+`update_odb_flags`, as a non-zero test feeding a diagnostic status bit. It was called
+`dmarx_add_enrichment_DB` until 2026-12, but has nothing to do with enrichment.
 
 **Slot `0x21C`: DOUT.0 is a closed-loop indicator dressed as a PWM.**
 Resolved, and it was not the width disagreement it first looked like. CPU2's
@@ -416,14 +417,14 @@ The apparent 16-bit read was a mis-declaration: `drive_DOUT0` reads one byte
 `dmatx_tps_delta` — which has no writer on CPU1 and no reader on CPU2, so it
 carries whatever `0x21D` last held.
 
-**Resolved: the pair at `0x16D` is two retard values, not a 16-bit number.**
+**Resolved: the pair at `0x16D` is two advance values, not a 16-bit number.**
 `calc_ignition_timing` selects a two-byte entry from
-`table_rpm_ignition_retard` and stores both with one `st d`. CPU1 uses *one*
+`table_rpm_ign_cyl_advance` and stores both with one `st d`. CPU1 uses *one*
 of them, chosen by crank position: `bg_ne_process` loads the high byte,
 substitutes the low byte when `va_ne_count_2 < 30h`, and adds it to the
-ignition timing. Two alternative retard amounts for different parts of the
-crank cycle, which is why CPU2 writes them together and CPU1 never reads them
-together. Now `dmatx_ign_retard_pair` and `dmarx_ign_retard_hi`/`_lo` in both
+ignition timing. Two alternative amounts for different parts of the
+crank cycle (a larger value is more *advance*), which is why CPU2 writes them together and CPU1 never reads them
+together. Now `dmatx_ign_cyl_advance_pair` and `dmarx_ign_cyl_advance_hi`/`_lo` in both
 ECU pairs, the ST205 code checked instruction by instruction rather than
 assumed parallel.
 

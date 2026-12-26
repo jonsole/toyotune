@@ -15,6 +15,64 @@ Working file: D151803-9651.ASM (IDA Pro disassembly, CP437 encoding - see
 
 ---
 
+### Renaming the symbols that review showed to be wrong (2026-12-26)
+75 symbols renamed across both `Claude/` copies, and the comments that repeated the same
+mistakes corrected. Old -> new for the main ones is `how_the_ecu_works.md` § 12. Both copies
+still assemble to the same bytes as their parents.
+
+**Not renamed anywhere else.** The parent `.ASM`s, the DIAG16 source, `D151804-0461`/`0471`/
+`0481` and the board firmware's comments keep the old names. `rom_port` leaves names the target
+already has alone unless told otherwise, so a future port will list these as differences: take
+the new name.
+
+**Two more findings while doing it:**
+- **`var_cnt_EA`-`EE` count seconds, not 32 ms ticks.** They advance at `loc_D1FD`, only
+  when `var_cnt_C8` reaches 0x7A (122 x 8 ms). So lambda-stuck is 90 s, not 2.9 s; the O2
+  mid-band fault is 60 s; the O2 swing window is 10 s; the `EA` warm-up steps are 30/60 s.
+- **`var_adc_lambda` positive means LEAN.** `4C.6` is therefore a persistently *lean*
+  fault, and `var_fuel_trim_slow` rises when the mixture reads lean.
+
+**Left alone because the meaning is not known:** `var_nv_trim_unk_96`, `dmarx_unk_240`/`241`,
+and ADC channel 0x0C (now `var_adc_unk_0C`).
+
+---
+
+### Review of 9651/9661 against the docs, and what it overturned (2026-12-26)
+Both ROMs read end to end and compared with each other and with every document here.
+New reader-facing write-up: `how_the_ecu_works.md`. The names below are the old ones; see
+the rename entry above.
+
+**Clean:** both `Claude/` copies assemble to the same bytes as their parents and the
+stock images, and all inter-CPU slots line up in both directions.
+
+**Overturned, with the evidence:**
+- **NE is 24 pulses per 720°, 30° each**, not 24 per revolution. `ne_sum3` is 180°;
+  `RPM = 7.5e6 / ne_sum3` only works that way.
+- **Timing is 0.1172° per count** (30°/256), `°BTDC = 0.1172 D − 5`. The maximum is 49°
+  BTDC, not 90. This reconciles the two `convert.xlsx` pairs: 75/85 are OBD bytes, 86/128
+  are 16-bit values. Knock retard uses the same 0.1172°, not 0.5°.
+  The board firmware (`ecu_scale.c`) was corrected to match on 2026-12-26.
+- **`DOUT.0` = 1 is charging; the falling edge is the spark.** `ignition_schedule_off`
+  schedules charging and `_on` schedules the spark.
+- **`update_ign_timing_blend` is fuel**, not ignition: its output only reaches the
+  injector pulse width.
+- **`var_inj_pw_base` is not the base pulse width.** That is `dmarx_scaled_ve` ×
+  enrichments × trims × `dmatx_pim`.
+- **ADC channel 2 is the O2 signal**, not heater current (threshold = 0.450 V).
+- **Knock learning is per RPM band**, not per cylinder. `var_diag_errors_5.7` means
+  knock control active.
+- **`46.7` is CPU2 heartbeat/link failure.** "ISC relay monitoring" in
+  `iv6_4ms_process` is that heartbeat check.
+- **`var_cnt_C7`–`CC` tick every 8 ms**, not 4, and `copy_dma_tx` runs in the same slot.
+  CPU2's identical `process_8ms` is labelled correctly. So knock retard decays 2 counts
+  per 0.5 s, not 256 ms.
+- Battery ADC **rises** with voltage. Three documents had it inverted.
+
+**The `.asm` names and comments that said the above** were corrected afterwards - see the
+entry above.
+
+---
+
 ### Renaming the abs() helpers, and correcting what the header said about them
 Starting on 9651 itself, and the first thing worth knowing is that the "39%
 named" figure badly understates where it is. **All 158 functions are named**,

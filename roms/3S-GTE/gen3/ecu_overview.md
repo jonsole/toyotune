@@ -2,6 +2,10 @@
 
 **Toyota part 89861-17460 · Denso `D151803-9651` + `D151803-9661` · JDM SW20 MR2, 1993–94**
 
+> **New here?** [how_the_ecu_works.md](how_the_ecu_works.md) explains sensing, fuel
+> and ignition from start to finish in plain language, with worked numbers. This
+> page is about how the ECU is built and the tricks in its code.
+
 This is the front door to the Gen 3 documentation in this directory. It
 describes what the ECU is, how it is put together, and which parts are worth
 a second look. The per-subsystem write-ups go deeper; this one is meant to be
@@ -19,7 +23,7 @@ line numbers are not, so search by label.
 It is a **three-processor** engine controller. The two main CPUs are 8-bit
 Toshiba/Denso 8X parts; the third, a dedicated knock processor, is a
 different architecture. Together they run speed-density fuelling with
-dual-rate adaptive fuel trim, per-cylinder adaptive knock retard, and
+dual-rate adaptive fuel trim, adaptive knock retard learned by engine speed, and
 crank-angle-domain ignition scheduling done in hardware compare registers.
 
 Strip away the resolution and that is the same functional architecture a
@@ -31,8 +35,8 @@ modern ECU uses. What separates them is bits, cells and clock — not concept.
 | ROM | 16 KB per CPU |
 | Core | Toshiba/Denso 8X, "enhanced" variant (8 compare registers, serial DMA) |
 | Timer | 19-bit, 4 µs per count (TIMERC/8) |
-| Crank resolution | 24 NE pulses/rev, 15° apart |
-| Inter-CPU link | 1 MHz synchronous serial, DMA, 38-byte frame every 4 ms |
+| Crank resolution | 24 NE pulses per 720° cycle, 30° of crank apart |
+| Inter-CPU link | 1 MHz synchronous serial, DMA, 38 bytes CPU1→CPU2 and 34 back, every 4 ms |
 | Fuelling | Speed-density (VE × MAP × RPM) — no air flow meter, unlike Gen 1/2 |
 | Instruction set | M68HC11-derived, Denso-specific extensions |
 
@@ -55,8 +59,8 @@ turbocharged, so it gets the pair — and a third processor besides.
                                                         │ real-time │
                                                         └─────┬─────┘
                                                               │
-                                     ASR2 / ASR3 serial DMA   │  38 bytes
-                                     1 MHz, 4 ms frame        │  each way
+                                     ASR2 / ASR3 serial DMA   │  38 bytes out
+                                     1 MHz, 4 ms frame        │  34 back
                                                               │
                                                         ┌─────┴─────┐
                                                         │   CPU2    │
@@ -71,7 +75,7 @@ turbocharged, so it gets the pair — and a third processor besides.
 (`injector_update`, `injector_drive`), the ADC scan
 (`int_vector_1_serial_rx` and 14 per-channel handlers), idle valve control
 (`calc_iscv`), knock integration (`knock_mcu_update`, `knock_processing`),
-and the whole closed-loop lambda trim (`update_lambda_stft`).
+and the whole closed-loop lambda trim (`check_open_or_closed_loop` onwards).
 
 **CPU2 (`-9661`) owns the arithmetic.** The base VE maps, the speed-density
 load term (`calc_params`), ignition timing candidates
@@ -108,24 +112,21 @@ ECU.
 
 ## The inter-CPU link
 
-The two CPUs share one physical DMA buffer, exchanged as a 38-byte frame
-every 4 ms over a 1 MHz synchronous serial link — `ASR2` receive (`0x81DE`),
+The two CPUs share one physical DMA buffer, exchanged every 4 ms (38 bytes
+CPU1→CPU2, 34 bytes back) over a 1 MHz synchronous serial link — `ASR2` receive (`0x81DE`),
 `ASR3` transmit (`0x9200`). Each CPU sees the same buffer at a **different
 base address**, and the offset depends on direction:
 
 | Direction | Formula | Confirmed by |
 |---|---|---|
-| CPU2 → CPU1 (CPU2 `dmatx_*` = CPU1 `dmarx_*`) | `CPU1 = CPU2 + 0xD9` | derived from the DMA buffer registers (CPU2 `ASR3` = `0x14D`, CPU1 unpacks to `0x226`). **The earlier `0xDA` was wrong by one** and the CPU1 `dmarx_*` names still reflect it — see the warning block at the head of that block and `session_journal.md` |
+| CPU2 → CPU1 (CPU2 `dmatx_*` = CPU1 `dmarx_*`) | `CPU1 = CPU2 + 0xD9` | derived from the DMA buffer registers (CPU2 `ASR3` = `0x14D`, CPU1 unpacks to `0x226`). The earlier `0xDA` was wrong by one; the names have since been corrected |
 | CPU1 → CPU2 (CPU1 `dmatx_*` = CPU2 `dmarx_*`) | `CPU1 = CPU2 + 0x13B` | verified from hardware and from `dmatx_ect`/`dmarx_ect` (16-bit); **covers only the first 30 bytes** — the tail is copied to scattered flag addresses. Full trace in [dma_link_system.md](dma_link_system.md) |
 
 The two offsets are not interchangeable: applied to a `dmatx` address,
-`0xDA` lands inside CPU2's `var_serbus_rx` buffer rather than its DMA block,
+`0xD9` lands inside CPU2's `var_serbus_rx` buffer rather than its DMA block,
 resolving to an unrelated variable.
 
-Two further wrinkles. Word-sized variables in one region carry a **one-byte
-padding discrepancy** against the `0xDA` formula, so structural
-position-matching is more reliable there than arithmetic. And not every field
-in the frame is live: `dmarx_nv_trim_pim` — CPU1's learned barometric trim —
+One further wrinkle: not every field in the frame is live: `dmarx_nv_baro` — CPU1's learned barometric trim —
 is written into CPU2's buffer every single frame by the bulk receive copy and
 read by absolutely nothing.
 
@@ -137,26 +138,26 @@ read by absolutely nothing.
 ## Time and angle
 
 Everything real-time hangs off a 19-bit hardware timer running at **4 µs per
-count** (TIMERC divided by 8), and the crank gives 24 NE pulses per
-revolution, one every 15°.
+count** (TIMERC divided by 8), and NE gives 24 pulses per 720° engine
+cycle, one every 30° of crank.
 
 Ignition is computed in the NE interrupt as a *time offset* from the current
 crank timestamp, then written into compare register `CPR0`. When the timer
 matches, the hardware fires `int_vector_9_ignition`, which toggles the coil —
-the CPU is not in the loop at the moment of the spark. `DOUT.0` low is
-charging, high is firing; dwell is simply the interval between two `CPR0`
-events, and the pending event is tracked by latching `DOM.0`.
+the CPU is not in the loop at the moment of the spark. `DOUT.0` high is
+charging, and its falling edge is the spark; dwell is simply the interval between two
+`CPR0` events, and the pending event is tracked by latching `DOM.0`.
 
-Because 15° of crank is coarse for spark timing, advance is interpolated
+Because 30° of crank is coarse for spark timing, advance is interpolated
 *between* teeth. `ignition_timing_to_cpr` measures `var_ne_sum3` — the time for
-the last 45°, three pulses — and converts:
+the last 180° — and converts:
 
 ```
-1 crank degree = ne_sum3 / 45   timer units (4 µs each)
+1 crank degree = ne_sum3 / 180   timer units (4 µs each)
 ```
 
 carrying a fractional remainder term (`var_ign_ne_frac`) so the result is not
-quantised to whole teeth. Effective resolution is about **0.5° per count**.
+quantised to whole teeth. Resolution is 30°/256 = **0.117° per count**.
 Spark confirmation comes back from the igniter as IGF on `ASR0`, monitored
 via `IRQLL.4`; missed events are counted by `check_IGF_error` and can trigger
 fuel cut.
@@ -170,9 +171,8 @@ which is why both CPUs keep software shadows (`var_asr0n_shadow_1DD` on CPU1,
 The ADC is external, reached over the serial port (`SIN0`/`SOUT0`) as a
 multiplexer: CPU1 sends a channel select and receives the result of the
 *previously* requested channel, so every reading is one cycle stale by
-construction. Channels run on a priority schedule — TPS and TRAC-TPS every 8
-ADC cycles, intake air temperature every 32, coolant in every low-priority
-group.
+construction. Channels run on a priority schedule: manifold pressure every 4 ms, throttle and
+O2 every 8 ms, coolant and battery every 32 ms, air temperatures every 64–128 ms.
 
 > → `ignition_system.md` § *Timing Units* and § *`iv6_ne_process`*;
 > `adc_system.md` § *ADC Channel Map* and § *Scan Phases*;
@@ -193,17 +193,22 @@ MAP-only VE correction (`table_ve_corr_map`) and a MAP × TPS bilinear
 correction (`map_ve_corr_map_tps`), the latter forced to zero during idle
 debounce.
 
-CPU1 turns that into an injector pulse width through roughly seven stages:
+The base pulse width does **not** come from that product, though. It comes from
+`dmatx_scaled_ve`, a rescaled copy of the VE map value, which CPU1 multiplies by
+pressure itself:
 
 | # | Stage | Where |
 |---|---|---|
-| 1 | Base width from load term, loop-mode selection, rate limit | `calc_inj_pw_base` |
-| 2 | Fuel-trim multiplier (LTFT + STFT) | `apply_enrich_and_trims` @ `loc_E47B` |
-| 3 | Ignition-blend term | `var_ign_blend_out` |
-| 4 | Per-cylinder trim tables | `table_inj_pw_adj_C25B`/`C25F` |
-| 5 | Limp-home fixed width | `loc_E729` |
+| 1 | VE value × (1 + temperature and after-start enrichments) × air-temperature correction | `loc_E4B9` → `var_scaled_ve_tham` |
+| 2 | × high-load enrichment × fuel trims (LTFT + STFT) | `apply_enrich_and_trims` |
+| 3 | × predicted manifold pressure (`dmatx_pim`) with barometric correction | `calc_dmatx_pim` |
+| 4 | + transient fuel term | `var_fuel_transient_out` |
+| 5 | Per-cylinder trim tables; fixed width if PIM or CPU2 has failed | `loc_E6F6`, `loc_E729` |
 | 6 | Optional halving of a full-cycle value | `var_ignition_flags.7` |
 | 7 | Battery dead-time compensation (additive, per firing) | `var_inj_battery_adjust` |
+
+The VE × MAP × RPM product feeds `calc_inj_pw_learned_corr`, a slow learned correction that
+behaves like canister-purge compensation (inferred).
 
 Stage 6's flag means *this value is a full-cycle width and must be halved
 before use*:
@@ -219,13 +224,13 @@ injector is already open the code *extends* the current pulse rather than
 restarting it.
 
 The asymmetry that trips people up is that the trims are multiplicative and
-applied once centrally at stage 2, the per-cylinder correction at stage 4 is
+applied once centrally at stage 2, the per-cylinder correction at stage 5 is
 a separate multiplicative stage with its own tables, and the battery
 compensation at stage 7 is additive and per-event. "Adding fuel" means three
 different operations depending on where you do it.
 
 > → `fuel_calculation_system.md` § *The pulse-width chain, end to end* for the
-> full trace, and § *The ramp-limiter cluster* for stage 1's blend logic.
+> full trace, and § *The ramp-limiter cluster* for the slow learned correction.
 
 ---
 
@@ -236,29 +241,20 @@ This is where the ECU is better than its era suggests.
 ### Short-term — a jump-and-ramp controller
 
 `var_lambda_integrator` is plain RAM, never persisted, forced back to its
-`0x8000` neutral on reset events. `update_lambda_stft` drives it with a
-textbook proportional-plus-integral law. The proportional "jump" and the
-deadband that surrounds it are visible in four instructions:
+`0x8000` neutral on reset events. The controller is at `closed_loop_CF56`–`loc_D04D`:
 
-```asm
-loc_DABF:
-        ld      d, var_fuel_trim_slow
-        cmp     #0B3h, var_lambda_avg   ; rich threshold
-        bcc     loc_DADB
-        cmp     #4Dh, var_lambda_avg    ; lean threshold
-        bgt     loc_DABA                ; 0x4E-0xB2 -> deadband, exit
-        sub     d, #07AEh               ; lean: step the integrator
-```
+- **Jump** when the filtered O2 signal crosses between rich and lean.
+- **Ramp** a small step every 16 ms while it stays on one side.
+- Limits `0x1A00`–`0xE600`, which is ±20 %.
 
-Between `0x4E` and `0xB2` the routine exits without acting — that deadband is
-what stops the loop chattering around stoichiometric. Outside it the jump is
-`0x07AE`; separately, a `±0x0010` per-tick *ramp* follows the sensor's sign,
-each direction gated on the integrator not already sitting at its `0x1A00` /
-`0xE600` rail.
+Step sizes come from tables by engine speed, load and direction. `update_fuel_trim_slow`,
+does something else: it moves a *sustained* offset out of this
+trim into `var_fuel_trim_slow`, which belongs to the slow correction above.
 
 ### Long-term — learned per load site
 
-`nv_afr_trim_base` is 12 bytes in battery-backed NV RAM, indexed by `var_pim2`
+`nv_afr_trim_base` holds **seven** cells in battery-backed NV RAM (one for idle, six by
+load), each stored with its complement, indexed by `var_pim2`
 (manifold pressure, i.e. load) with interpolation between cells.
 `read_nv_afr_trim` returns the first/idle cell directly when the throttle is
 closed, and a neutral `0x80` when the trims are marked invalid.
@@ -281,10 +277,13 @@ loc_E47B:
 
 ### And a third, which isn't in that multiplier at all
 
-`closed_loop_control` learns a slow global correction under tightly-gated
-cruise only: coolant 82.9–103.8 °C, off idle, RPM below 3200, battery at
-least 11.4 V, no transient in progress, CPU2 not requesting trim or
-enrichment, and `var_trim_state == 4`.
+`closed_loop_control` learns a slow global correction under tight conditions:
+coolant 82.9–103.8 °C, off idle, RPM below 3200, battery at
+least 11.4 V, CPU2 not requesting trim or
+enrichment, and `var_trim_state == 4`. Voting is **started by an acceleration
+transient** (`var_pim_trans_fast` ≥ 0x0C/0x0F), not by steady cruise, and the result
+scales the transient fuel terms as well, so it looks like compensation for deposits
+in the ports (inferred).
 
 Inside that window it takes 17 O2 samples counted by `var_o2_vote_cnt`, votes
 ±1 per sample into `var_o2_vote_accum` from a `0x80` neutral, **discards the
@@ -308,24 +307,25 @@ at a time is real statistical care: the loop is built not to learn garbage.
 
 ## Knock control
 
-Retard is learned **per cylinder**, not globally, and persisted in
-battery-backed PRAM across ignition cycles.
+Retard is learned **per engine-speed band** (three of them, not per cylinder) and
+persisted in battery-backed PRAM across ignition cycles.
 
-`knock_mcu_update` runs on every NE pulse — 24× per revolution — and
+`knock_mcu_update` runs on every NE pulse and
 accumulates the knock MCU's 3-bit level into `var_knock_info` across two
 crank positions, decoding at the third. `knock_processing` then integrates
-per-cylinder retard, indexed by `var_knock_cyl_idx`, and the result is sent to
-CPU2 as `dmatx_ign_corr_cpu2` to be applied to the timing calculation.
+the retard and compares it with the learned value for the current speed band
+(`var_knock_rpm_band`) and CPU2's maximum for this load. CPU1 applies the result
+itself, as `dmatx_knock_retard_applied`.
 
-Recovery is deliberately slow: `knock_retard_decay` reduces `var_knock_retard`
-by 2 counts every **256 ms**. The function is *called* every 4 ms but acts
-only once `var_cnt_knock_decay` reaches `0x40`.
+Recovery is deliberately slow: `var_knock_retard` falls by 2 counts (0.23°) each time
+`var_cnt_knock_decay` reaches `0x40`. That counter ticks every 8 ms, so this is about
+every **half second** (this page used to say 256 ms).
 
 One knock path is disabled rather than removed: `var_knock_gate_168` is only
 ever cleared and has no setter, so the branch guarding it can never be taken.
 
 > → `knock_sensor_system.md` § *`knock_mcu_update`* and
-> § *Per-Cylinder Retard Integration*; also § *`var_diag_errors_5.0` is not a
+> § *Retard Integration*; also § *`var_diag_errors_5.0` is not a
 > knock flag*, which matters for reading the rest of the ROM.
 
 ---
@@ -384,10 +384,10 @@ three separately-named functions with no `ret` between them. Each falls
 straight into the next:
 
 ```asm
-set_knock_sensor_err_flag:
+negate_rD_mark:
         setb    bit0, var_diag_errors_5
 ;       (no ret — falls through)
-check_knock_sensor_err_flag:
+negate_rD_if_marked:
         tbbc    bit0, var_diag_errors_5, locret_C4F0
 ;       (falls through)
 negate_rD:
@@ -425,7 +425,7 @@ for floating point, and it is used carefully.
 
 Note the operand order in that last one: **`mov` is `src, dest`**, the
 opposite of `ld`/`st`. `mov x, d` means `D = X`, and the scale factors in
-`update_ign_timing_blend` and the VE-map candidate calculation depend on it.
+`update_fuel_transient` and the VE-map candidate calculation depend on it.
 
 > → `fuel_calculation_system.md` § *Critical: `mov` operand direction* and
 > § *Critical: the `var_flags_4E` / `var_trim_state` alias`*;
@@ -440,7 +440,7 @@ Not in the architecture — in the arithmetic and the resolution.
 Everything is hand-managed fixed point with manual scale tracking, and the
 scale factors are load-bearing — a single multiply's operand order is worth a
 factor of two in the result.
-Tables are small; the long-term trim gets twelve cells to describe the whole
+Tables are small; the long-term trim gets seven cells to describe the whole
 load range. There is no MAF. And disabled features were switched off by
 zeroing a constant rather than removing the code — `unk_14A` is permanently
 zero, making its subtraction in the rev-limiter hysteresis check a no-op;
@@ -452,8 +452,8 @@ zero, making its subtraction in the rev-limiter hysteresis check a no-op;
 
 The impressive thing is not any single feature — it is the **discipline**.
 The control theory is current: PI control with a deadband, dual-rate adaptive
-trim, per-cylinder knock learning, angle-domain scheduling handed to
-hardware. The statistical hygiene in the cruise trim would not embarrass a
+trim, knock learning, angle-domain scheduling handed to
+hardware. The statistical hygiene in the third trim would not embarrass a
 modern calibration. And the ROM-space idioms are the work of people who knew
 the instruction set intimately and were counting cycles.
 
@@ -465,9 +465,10 @@ twice.
 
 ## A caveat on all of the above
 
-The architecture and the interfaces are understood. **Roughly half the basic
-blocks in CPU1 are still untraced**, and CPU2 is behind that. Every claim
-here comes from code that has actually been read, but "not documented" in
+The architecture and the interfaces are understood, and the fuel, ignition, knock
+and sensor paths have been followed end to end. Many branch labels are still
+unnamed (about 1100 `loc_` in CPU1 and 280 in CPU2), and the purpose of a few
+variables is still inferred. So "not documented" in
 this repo does not mean "not important" — it frequently means "not looked at
 yet."
 
@@ -482,10 +483,11 @@ In this directory:
 
 | Document | Covers |
 |---|---|
+| [how_the_ecu_works.md](how_the_ecu_works.md) | Sensors, calculations, injection and ignition, start to finish, in plain language |
 | [fuel_calculation_system.md](fuel_calculation_system.md) | Pulse-width chain, the trims, DMA load terms, the `mov` and aliasing traps |
 | [dma_link_system.md](dma_link_system.md) | The inter-CPU serial DMA link, CPU1 → CPU2: registers, arming and completion on both ends, the unpack, every field's writer and reader, and the slots that don't add up |
 | [ignition_system.md](ignition_system.md) | CPR scheduling, dwell, advance blending, misfire detection |
-| [knock_sensor_system.md](knock_sensor_system.md) | Knock MCU protocol, per-cylinder retard, the abs() idiom |
+| [knock_sensor_system.md](knock_sensor_system.md) | Knock MCU protocol, retard and learning, the abs() idiom |
 | [idle_control_system.md](idle_control_system.md) | ISCV target calculation, fixed-opening override, idle trim |
 | [adc_system.md](adc_system.md) | Channel map, scan phases, sensor scaling, counter tick rates |
 | [knock_mcu_update.ASM](knock_mcu_update.ASM) | A fully-annotated routine kept as the annotation-style reference |

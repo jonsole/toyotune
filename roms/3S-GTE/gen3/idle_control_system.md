@@ -39,7 +39,7 @@ every 4 ms tick.
 that runs immediately after `calc_iscv` each 4ms tick (`divide_d_by_x`,
 chunk @ `D3A5`) can substitute a fixed raw pulse width - `0x0200` or `0x0300`
 timer units - instead, bypassing `var_iscv_19D` completely on the way to
-`var_iscv_pwm`. This happens during the startup window (`var_cnt_C7 < 0x3D`)
+`var_iscv_pwm`. This happens during the startup window (`var_cnt_C7 < 0x3D`, about 0.5 s)
 or when any of several "not ready" conditions are flagged: `var_flags_46.6`,
 `var_flags_46.7`, `var_flags_4F.5`, or the `var_4ms_cnt_B6`/`B7` debounce
 timers not having elapsed. Only once none of these apply does control reach
@@ -48,8 +48,8 @@ the battery-compensation + `var_iscv_19D` combination described above.
 This is the evidence behind `var_flags_46.6`'s meaning: while set, the ISCV
 runs in this fixed-override mode rather than `calc_iscv`'s closed-loop
 target. The bit is set/cleared by a debounce chain in `divide_d_by_x`
-(chunk @ `C9DA`) gated on `var_io_input1` bits 2/3 (both otherwise
-undocumented signals) and startup timing - so "not yet settled after start"
+(chunk @ `C9DA`) gated on `var_io_input1` bits 2/3 (PORTA.3, which
+acts as the second throttle's closed switch, and PORTA.4, which CPU2 reports as an A/C switch) and startup timing - so "not yet settled after start"
 turned out to be a reasonable characterization, just driven by specific
 input-pin debouncing rather than a generic readiness flag.
 
@@ -66,7 +66,7 @@ stable for long enough (`var_cnt_idle_trim_dwell`/`var_cnt_DE`, both 0x5C at 32m
 instead of the NV value throughout.
 
 This learned trim is the baseline every other computation in `calc_iscv`
-scales from (`nv_idle_trim * 16` appears repeatedly as the "cold" baseline).
+scales from (`var_nv_idle_trim * 16` appears repeatedly as the "cold" baseline).
 
 ---
 
@@ -85,7 +85,7 @@ RPM** (`var_iscv_target_rpm`, in `var_rpm_x_5p12` units):
 
 | Term | Behaviour |
 |---|---|
-| `var_iscv_startup_flare` | Decays -1/tick once the startup window (`var_cnt_startup` ≥ 0x3D ≈ 244ms) has passed; before that, held at whatever `max(ECT, THA)/16` was on entry |
+| `var_iscv_startup_flare` | Decays -1/tick once the startup window (`var_cnt_startup` ≥ 0x3D ≈ 2.0 s; the counter ticks every 32 ms) has passed; before that, held at whatever `max(ECT, THA)/16` was on entry |
 | `var_iscv_pim_flare` | Set from a PIM-indexed table on throttle lift-off/deceleration (`var_flags_4E.4`, gated on RPM > 2000, speed < 5kph, small RPM delta); decays -8/tick otherwise |
 | `var_iscv_unk_1A9` | Fixed at `0x300` during the startup window, then decays -4/tick |
 | `var_iscv_unk_1AB` | `0x200` for the first 15 ticks if CPU2 cold-enrichment (`dmarx_enrichment_unk_236` at or above `0x0D`; was called `dmarx_idle_enrich`) is active, else cleared once `var_cnt_EA` elapses |
@@ -128,7 +128,7 @@ downstream.
   (ascending linear scan, 5-byte-stride entries — a step value at `entry+5`),
   add the step to the *current* `var_iscv_target_base`, bias-center by
   subtracting `0x80`.
-- **Otherwise:** candidate is simply `nv_idle_trim * 16`, ratcheted up only
+- **Otherwise:** candidate is simply `var_nv_idle_trim * 16`, ratcheted up only
   (never down) against the current baseline.
 
 A second computation (always run) derives a ceiling from `var_nv_idle_trim`
@@ -138,7 +138,7 @@ this ceiling" it first appears to be. Tracking the registers with `mov` read
 correctly as **src, dest** (opposite of `ld`/`st` — see
 `fuel_calculation_system.md`'s "mov direction" note): when the ceiling
 exceeds the band candidate, the code re-derives from a value stashed
-*before* the ceiling's final offset was added (`nv_idle_trim*16` or `nv_idle_trim*16-0x33`,
+*before* the ceiling's final offset was added (`var_nv_idle_trim*16` or `var_nv_idle_trim*16-0x33`,
 depending on the P/N-switch branch), not from the ceiling itself. The final
 result is then either that stashed value or the band candidate — the
 ceiling as computed is never actually used in that branch. Net effect on
@@ -181,7 +181,7 @@ last nudge left the system in, but wasn't fully traced.
   The pair is an **idle-bog detector**: when RPM sags below where its own
   smoothed history says it should be, this term grows. Structurally it is
   the same smoothed-reference-plus-gap idiom as `calc_dmatx_pim`'s filter
-  pair and `update_ign_timing_blend`'s delay line — this firmware's house
+  pair and `update_fuel_transient`'s delay line — this firmware's house
   style for measuring rate of change.
 
 ### Phase 6 — Final map lookup → `var_iscv_19D`
@@ -237,7 +237,7 @@ drive_dout1_iscv  [4ms tick, from int_4ms_watchdog]
 |---|---|
 | `var_iscv_target_rpm` | Target idle RPM, in `var_rpm_x_5p12` units (sum of flare/enrichment terms + load compensation) |
 | `var_iscv_rpm_cmp_197` | Idle RPM error: `(var_rpm_x_5p12 - var_iscv_target_rpm) / 16`, saturated |
-| `var_iscv_target_base` | Persistent ratcheted duty baseline, seeded from `nv_idle_trim * 16 + 0xA4` |
+| `var_iscv_target_base` | Persistent ratcheted duty baseline, seeded from `var_nv_idle_trim * 16 + 0xA4` |
 | `var_iscv_startup_flare` | Extra idle air during/just after startup, ECT/THA or decay-based |
 | `var_iscv_pim_flare` | Extra idle air on throttle lift-off/deceleration, PIM-indexed |
 | `var_iscv_unk_19F` | Clamped (max 0x50) intermediate from the Phase 6 map result |

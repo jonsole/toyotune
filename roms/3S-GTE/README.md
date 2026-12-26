@@ -143,10 +143,11 @@ reference implementation when a similar routine turns up elsewhere.
 
 | Document | Covers |
 |---|---|
-| [ecu_overview.md](gen3/ecu_overview.md) | **Start here** — architecture, the CPU split, and how the subsystems fit together |
+| [how_the_ecu_works.md](gen3/how_the_ecu_works.md) | **Start here** — sensors, calculations, injection and ignition, start to finish in plain language |
+| [ecu_overview.md](gen3/ecu_overview.md) | Architecture, the CPU split, and how the subsystems fit together |
 | [fuel_calculation_system.md](gen3/fuel_calculation_system.md) | Injector pulse-width chain, short/long-term trims, DMA load terms |
 | [ignition_system.md](gen3/ignition_system.md) | CPR scheduling, dwell, advance blending, misfire detection |
-| [knock_sensor_system.md](gen3/knock_sensor_system.md) | Knock MCU protocol, per-cylinder retard learning |
+| [knock_sensor_system.md](gen3/knock_sensor_system.md) | Knock MCU protocol, retard and learning |
 | [idle_control_system.md](gen3/idle_control_system.md) | ISCV target calculation, fixed-opening override, idle trim |
 | [adc_system.md](gen3/adc_system.md) | Channel map, scan phases, sensor scaling, counter tick rates |
 | [knock_mcu_update.ASM](gen3/knock_mcu_update.ASM) | A fully-annotated routine kept as the annotation-style reference |
