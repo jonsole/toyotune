@@ -270,9 +270,19 @@ They replaced compare chains of up to nine `cmp`/`beq` pairs. Beyond being const
 | data byte in a state expecting none | mode → `DA` |
 | command other than `DA`/`DD`/`DC` | mode → `DA` |
 | SAMC21 silent | `.diag_wait` times out, `ret`; same state re-announced next poll |
-| acknowledge read-back mismatch | `WriteDataReady` stays set, the value is resent |
+| acknowledge read-back mismatch | the write is abandoned and reported as a verify failure; the ECU is commanded back to `DA` |
+| write not finished within 500 ms | abandoned and reported as a timeout |
 
-Resync is always "mode → `DA`". Because the SAMC21 keeps no state beyond the last announcement, it simply picks up from the next one — **neither side needs a timeout**.
+Resync is always "mode → `DA`". Because the SAMC21 keeps no state beyond the last announcement, it simply picks up from the next one — **the link itself needs no timeout on either side**.
+
+A *write* is a transaction on top of that, and does have rules of its own (`Diag_WriteStart` / `Diag_WriteService` in `diag.c`):
+
+- **One at a time.** `WriteBusy` is set when a write is accepted and is the only thing a caller tests.
+- **A mismatch is never resent.** `.diag_send_wack` / `.diag_send_back8` read back from `Y − 2` / `Y − 1` but leave `serial_diag_address` advanced and drop to `DE` / `D6`. Sending the value again there stores it at the *next* address, reads it back from there and matches — which is what the SAMC21 side used to do. The outcome is reported instead and the host decides.
+- **If the ECU falls back to `DA` mid-write** (any receive error does that), the address phase is repeated for the chunk still waiting. `WriteAddress` is therefore advanced when a chunk is *acknowledged*, not when it is packed.
+- **`DE` / `D6` only retires an address phase the SAMC21 itself started.** Reached any other way it is left over from something else and holds some other address, so the ECU is sent back to `DA` first.
+- **The transaction is not released until the ECU announces `DA` again**, so a following write cannot be taken as already addressed. The host's answer waits for that too, or for the 500 ms timeout, whichever is first.
+- **The outcome is reported from the diag task**, not from `SERCOM0_Handler`: the report transmits on CAN.
 
 SAMC21-side counters, useful when something looks wrong:
 

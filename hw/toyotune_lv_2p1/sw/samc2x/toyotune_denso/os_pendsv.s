@@ -68,8 +68,6 @@ PendSV_Handler:
 				LDR		R1,[R2]
 				STR		R0,[R1,8]
 
-				/* TODO: Write 1 to PENDSVCLR */
-
 				/* Load next task's SP: */
 				LDR		R3,=OS_TaskDispatch
 				LDR		R1,[R3]

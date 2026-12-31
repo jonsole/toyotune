@@ -147,7 +147,9 @@ Response frame:
 | 0x03 | add periodic | 0x02 | no space |
 | 0x04 | cancel periodic | 0x03 | not found |
 | 0x05 | cancel all | 0x04 | bad size |
-| | | 0x05 | busy |
+| | | 0x05 | busy - a write is still in progress, nothing started |
+| | | 0x06 | write verify failed - the ECU read back something else |
+| | | 0x07 | write timed out - the ECU never completed it |
 
 A periodic read emits the same response layout on its own schedule, so a host
 decodes one thing for both. The pool is **8 entries**; `0x05` cancels the lot.

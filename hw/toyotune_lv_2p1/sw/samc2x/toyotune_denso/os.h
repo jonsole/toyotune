@@ -20,7 +20,7 @@
 #define OS_TASK_STATUS_ACTIVE	1
 #define OS_TASK_STATUS_WAIT		2
 
-#define OS_TASK_SIGNAL_MSG		(1 << 0)
+#define OS_TASK_COUNT			10
 
 extern uint8_t OS_InterruptDisableCount;
 
@@ -162,10 +162,8 @@ typedef struct OS_Task
 {
 	OS_ListNode_t Node;
 
-	/* The stack pointer (sp) has to be the first element as it is located
-	   at the same address as the structure itself (which makes it possible
-	   to locate it safely from assembly implementation of PendSV_Handler).
-	   The compiler might add padding between other structure elements. */
+	/* The saved stack pointer must stay at offset 8, straight after Node:
+	   PendSV_Handler in os_pendsv.s reads and writes it as [Rn, 8]. */
 	volatile uint32_t StackPtr;
 	void (*Handler)(void *);
 	uint16_t Status;
@@ -179,15 +177,15 @@ typedef struct OS_Task
 void OS_Init(void);
 void OS_Start(void);
 
+/* The blocking calls (these, OS_SignalWait, OS_MessageWait) must not be made
+   from inside an OS_InterruptDisable() section or from an interrupt handler. */
 void OS_Switch(void);
 void OS_Wait(void);
-void OS_Dispatch(void);
 
 void OS_TaskInit(OS_TaskId_t TaskId, void (*Handler)(void *), void *UserData, void *StackVoidPtr, uint32_t StackSizeBytes);
 
 #define OS_SIGNAL_MESSAGE	(1 << 0)	/* Signal sent when message delivered to task */
-#define OS_SIGNAL_WAIT		(1 << 1)	/* Signal sent to wake up a waiting task */
-#define OS_SIGNAL_USER		(2)
+#define OS_SIGNAL_USER		(1 << 1)	/* First signal free for a task's own use */
 
 OS_SignalSet_t OS_SignalWait(OS_SignalSet_t SignalMask);
 void OS_SignalSend(OS_TaskId_t TaskId, OS_SignalSet_t SignalMask);
